@@ -26,7 +26,7 @@ def actions(control):
 
 
 def routes():
-    go = "".join(open(p).read() for p in sorted(glob.glob(os.path.join(DAEMON, "*.go"))) if not p.endswith("_test.go"))
+    go = "".join(open(p).read() for p in sorted(glob.glob(os.path.join(DAEMON, "*.go"))) if not p.endswith(("_test.go", "_windows.go")))
     main = open(os.path.join(DAEMON, "main.go")).read()
     ports = {flag: port for flag, port in re.findall(r'(\w+)Addr := flag\.String\("\w+", "127\.0\.0\.1:(\d+)"', main)}
     out = {}

@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 import (
@@ -73,27 +75,6 @@ func (u *unread) waiting() []*unreadApp {
 		}
 	}
 	return out
-}
-
-func capped(n, max int) string {
-	if n > max {
-		return fmt.Sprintf("%d+", max)
-	}
-	return strconv.Itoa(n)
-}
-
-func ago(at, now time.Time) string {
-	d := now.Sub(at)
-	switch {
-	case at.IsZero():
-		return ""
-	case d < time.Hour:
-		return capped(int(d.Minutes()), 59) + "m"
-	case d < 24*time.Hour:
-		return capped(int(d.Hours()), 23) + "h"
-	default:
-		return capped(int(d.Hours()/24), 9) + "d"
-	}
 }
 
 func unreadSVG(apps []*unreadApp, now time.Time) string {

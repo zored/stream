@@ -20,6 +20,13 @@ import (
 	"unsafe"
 )
 
+func (w *switcher) initPlatform() {
+	w.list, w.windows, w.raise = switchApps, switchWindows, switchRaise
+	w.closeWin, w.quit = switchClose, switchQuit
+	w.render, w.listPNG, w.bigPNG, w.idlePNG = switchPNG, switchListPNG, switchBigPNG, switchRecentPNG
+	w.badges, w.frontPid = unreadBadges, switchFrontPid
+}
+
 func switchApps() ([]switchApp, error) {
 	out := C.sw_apps(C.int(C.ax_front_pid()))
 	defer C.free(unsafe.Pointer(out))
@@ -35,7 +42,7 @@ func switchApps() ([]switchApp, error) {
 	return apps, nil
 }
 
-func switchWindows(pid int) ([]string, error) {
+func switchWindows(pid int) ([]switchWindow, error) {
 	if C.ax_trusted(0) == 0 {
 		return nil, errors.New("no Accessibility permission")
 	}
@@ -44,11 +51,11 @@ func switchWindows(pid int) ([]string, error) {
 		return nil, errors.New("AXWindows failed")
 	}
 	defer C.free(unsafe.Pointer(out))
-	var titles []string
+	var entries []switchWindow
 	for line := range strings.Lines(C.GoString(out)) {
-		titles = append(titles, strings.TrimSuffix(line, "\n"))
+		entries = append(entries, switchWindow{title: strings.TrimSuffix(line, "\n"), target: len(entries)})
 	}
-	return titles, nil
+	return entries, nil
 }
 
 func switchRaise(pid, window int) error {

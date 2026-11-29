@@ -9,21 +9,20 @@ import (
 	"time"
 )
 
-func fakeAmphetamine(t *testing.T, running *bool) *[]string {
-	var calls []string
-	amphActive = func() (bool, error) { return *running, nil }
-	amphStart = func() error { calls = append(calls, "start"); *running = true; return nil }
-	amphEnd = func() error { calls = append(calls, "end"); *running = false; return nil }
-	userActivity = func() error { calls = append(calls, "active"); return nil }
-	systemSleep = func() error { calls = append(calls, "sleep"); return nil }
+func fakePower(t *testing.T, running *bool) (*power, *[]string) {
+	calls := new([]string)
+	p := &power{vars: &vars{sent: map[string]string{}}, os: powerBackend{
+		active:     func() (bool, error) { return *running, nil },
+		start:      func() error { *calls = append(*calls, "start"); *running = true; return nil },
+		end:        func() error { *calls = append(*calls, "end"); *running = false; return nil },
+		activity:   func() error { *calls = append(*calls, "active"); return nil },
+		sleep:      func() error { *calls = append(*calls, "sleep"); return nil },
+		screensOff: func() (bool, error) { return false, nil },
+		locked:     func() (bool, error) { return false, nil },
+	}}
 	postVar = func(string, string) error { return nil }
-	screensOff = func() (bool, error) { return false, nil }
-	locked = func() (bool, error) { return false, nil }
-	t.Cleanup(func() {
-		postVar, screensOff, locked = post, displaysAsleep, screenLocked
-		amphActive, amphStart, amphEnd, userActivity, systemSleep = amphetamineActive, startAmphetamine, endAmphetamine, declareUserActivity, sleepSystem
-	})
-	return &calls
+	t.Cleanup(func() { postVar = post })
+	return p, calls
 }
 
 func tapPower(t *testing.T, p *power) {
@@ -38,8 +37,7 @@ func tapPower(t *testing.T, p *power) {
 
 func TestTapTogglesWithoutRestart(t *testing.T) {
 	running := false
-	calls := fakeAmphetamine(t, &running)
-	p := newPower(&vars{sent: map[string]string{}})
+	p, calls := fakePower(t, &running)
 	for range 3 {
 		tapPower(t, p)
 	}
@@ -50,8 +48,7 @@ func TestTapTogglesWithoutRestart(t *testing.T) {
 
 func TestTapEndsSessionStartedElsewhere(t *testing.T) {
 	running := false
-	calls := fakeAmphetamine(t, &running)
-	p := newPower(&vars{sent: map[string]string{}})
+	p, calls := fakePower(t, &running)
 	running = true
 	tapPower(t, p)
 	running = false
@@ -63,9 +60,7 @@ func TestTapEndsSessionStartedElsewhere(t *testing.T) {
 
 func TestHoldSleeps(t *testing.T) {
 	running := true
-	calls := fakeAmphetamine(t, &running)
-	p := newPower(&vars{sent: map[string]string{}})
-	p.active = true
+	p, calls := fakePower(t, &running)
 	p.downAt = time.Now().Add(-2 * time.Second)
 	if err := p.up(); err != nil {
 		t.Fatal(err)
@@ -85,9 +80,7 @@ func TestHoldSleeps(t *testing.T) {
 
 func TestTouchRateLimited(t *testing.T) {
 	calls := 0
-	userActivity = func() error { calls++; return nil }
-	defer func() { userActivity = declareUserActivity }()
-	a := &activity{}
+	a := &activity{declare: func() error { calls++; return nil }}
 	a.touch()
 	a.touch()
 	if calls != 1 {
@@ -102,11 +95,9 @@ func TestTouchRateLimited(t *testing.T) {
 
 func TestAmphetamineSuppressesScreensOff(t *testing.T) {
 	sent := map[string]string{}
+	p, _ := fakePower(t, new(bool))
 	postVar = func(name, value string) error { sent[name] = value; return nil }
-	screensOff = func() (bool, error) { return true, nil }
-	locked = func() (bool, error) { return false, nil }
-	t.Cleanup(func() { postVar, screensOff, locked = post, displaysAsleep, screenLocked })
-	p := newPower(&vars{sent: map[string]string{}})
+	p.os.screensOff = func() (bool, error) { return true, nil }
 	p.active = true
 	p.publish()
 	if sent["screen_off"] != "0" || sent["power_svg"] != powerSVG("on", false) {
@@ -121,24 +112,57 @@ func TestAmphetamineSuppressesScreensOff(t *testing.T) {
 
 func TestScreensOffMoonThenLock(t *testing.T) {
 	sent := map[string]string{}
+	p, _ := fakePower(t, new(bool))
 	postVar = func(name, value string) error { sent[name] = value; return nil }
-	screensOff = func() (bool, error) { return true, nil }
-	locked = func() (bool, error) { return true, nil }
-	t.Cleanup(func() { postVar, screensOff, locked = post, displaysAsleep, screenLocked })
-	p := newPower(&vars{sent: map[string]string{}})
+	p.os.screensOff = func() (bool, error) { return true, nil }
+	p.os.locked = func() (bool, error) { return true, nil }
 	p.publish()
 	if sent["screen_off"] != "1" || sent["power_svg"] != powerSVG("sleep", false) {
 		t.Errorf("screen_off = %q, power_svg sleep = %v", sent["screen_off"], sent["power_svg"] == powerSVG("sleep", false))
 	}
-	screensOff = func() (bool, error) { return false, nil }
+	p.os.screensOff = func() (bool, error) { return false, nil }
 	p.publish()
 	if sent["screen_off"] != "0" || sent["power_svg"] != powerSVG("off", true) {
 		t.Errorf("locked after wake: screen_off = %q, want 0 and the sun with the lock beside it", sent["screen_off"])
 	}
-	locked = func() (bool, error) { return false, nil }
+	p.os.locked = func() (bool, error) { return false, nil }
 	p.publish()
 	if sent["power_svg"] != powerSVG("off", false) {
 		t.Error("unlocked: want the sun without the lock")
+	}
+}
+
+func TestPowerHoldFrame(t *testing.T) {
+	p, calls := fakePower(t, new(bool))
+	p.os.locked = func() (bool, error) { return true, nil }
+	p.downAt = time.Now().Add(-2 * time.Second)
+	p.publish()
+	if got := p.vars.sent["power_svg"]; got != powerSVG("arm", false) {
+		t.Error("armed hold should show the filled moon without a lock")
+	}
+	p.downAt = time.Now().Add(-4 * time.Second)
+	p.publish()
+	if got := p.vars.sent["power_svg"]; got != powerSVG("off", true) {
+		t.Error("canceled hold should show the sun with the lock")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("hold before release called %v", *calls)
+	}
+}
+
+func TestPowerPollTracksScreenWithUnchangedSession(t *testing.T) {
+	p, _ := fakePower(t, new(bool))
+	p.poll()
+	p.os.screensOff = func() (bool, error) { return true, nil }
+	p.poll()
+	if p.vars.sent["screen_off"] != "1" || p.vars.sent["power_svg"] != powerSVG("sleep", false) {
+		t.Error("screen off should redraw the tile even when keep-awake is unchanged")
+	}
+	p.os.screensOff = func() (bool, error) { return false, nil }
+	p.os.locked = func() (bool, error) { return true, nil }
+	p.poll()
+	if p.vars.sent["screen_off"] != "0" || p.vars.sent["power_svg"] != powerSVG("off", true) {
+		t.Error("screen wake while locked should redraw the sun and lock")
 	}
 }
 

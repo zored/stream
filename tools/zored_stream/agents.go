@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"log"
 	"math"
 	"net/http"
@@ -21,19 +22,11 @@ import (
 )
 
 const (
-	agentInput     = "input"
-	agentDone      = "done"
-	agentWorking   = "working"
-	agentRead      = "read"
-	agentMaxDots   = 16
 	agentDotR      = 8
 	agentActiveR   = 9.5
-	agentSlide     = 150 * time.Millisecond
 	agentFrontFreq = time.Second
 	agentReadFor   = time.Minute
 	agentManual    = 2 * time.Second
-	agentStripFor  = 2 * time.Second
-	agentOpenAfter = 150 * time.Millisecond
 	agentCheckFreq = 10 * time.Second
 )
 
@@ -91,9 +84,7 @@ type agents struct {
 	vars                 *vars
 	slide                chan struct{}
 	desktop              *desktopSessions
-	ringFrom             string
-	ringTo               string
-	ringAt               time.Time
+	selection            agentSelection
 	front                int
 	polled               time.Time
 	manual               time.Time
@@ -464,6 +455,10 @@ func (a *agents) step(d int) {
 
 func (a *agents) move(d int) {
 	a.mu.Lock()
+	if len(a.sessions) == 0 {
+		a.mu.Unlock()
+		return
+	}
 	if !a.browsing() {
 		a.freeze()
 	}
@@ -526,7 +521,7 @@ func (a *agents) goTo(s *agentSession) {
 
 func (a *agents) openCursor() {
 	a.mu.Lock()
-	if a.cursor == nil {
+	if a.cursor == nil || !a.browsing() {
 		a.mu.Unlock()
 		return
 	}
@@ -628,13 +623,34 @@ func (a *agents) showStrip(s agentSession) {
 	a.stripOff = time.AfterFunc(agentStripFor, a.hideStrip)
 }
 
+func (a *agents) capturing() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.browsing()
+}
+
+func (a *agents) closeBrowse() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.browsedAt = time.Time{}
+	a.order = nil
+	if a.opener != nil {
+		a.opener.Stop()
+	}
+	a.hideStripLocked()
+}
+
 func (a *agents) hideStrip() {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.hideStripLocked()
+}
+
+func (a *agents) hideStripLocked() {
 	if a.stripOff != nil {
 		a.stripOff.Stop()
 	}
 	a.rowShown = false
-	a.mu.Unlock()
 	a.overlay.show("agents", false)
 	a.strip("")
 }
@@ -697,16 +713,22 @@ func (a *agents) animateRow() {
 				a.rowOffset += d * 0.3
 			}
 			row, pins, pos, offset, done := a.row, a.rowPins, a.rowPos, a.rowOffset, a.rowOffset == a.rowTarget
-			turn, mirror, title := a.rowTurn, a.rowMirror, a.rowTitle
+			turn, mirror, title, browsedAt := a.rowTurn, a.rowMirror, a.rowTitle, a.browsedAt
 			a.mu.Unlock()
 			uri, err := emojiPNG(agentColumn(row, pins, pos, offset, turn, mirror), emojiRingY(mirror))
 			if err != nil {
 				log.Print(err)
 				break
 			}
+			a.mu.Lock()
+			if !a.rowShown || a.browsedAt != browsedAt {
+				a.mu.Unlock()
+				break
+			}
 			a.vars.set("emoji_l", uri)
 			a.vars.set("emoji_r", title)
 			a.overlay.show("agents", true)
+			a.mu.Unlock()
 			if done {
 				break
 			}
@@ -736,16 +758,6 @@ func (a *agents) addFront() {
 	a.sessions[s.ID] = s
 	a.cursor = s
 	log.Printf("agents: front %s added hollow %s", s.ID, filepath.Base(s.Cwd))
-}
-
-func agentStep(i, d, n int) int {
-	if i < 0 {
-		if d > 0 {
-			return 0
-		}
-		return n - 1
-	}
-	return ((i+d)%n + n) % n
 }
 
 func (s agentSession) open() error {
@@ -801,8 +813,7 @@ func (a *agents) publish() {
 	if a.cursor != nil {
 		cursor = a.cursor.ID
 	}
-	if cursor != a.ringTo {
-		a.ringFrom, a.ringTo, a.ringAt = a.ringTo, cursor, time.Now()
+	if a.selection.selectChat(cursor) {
 		select {
 		case a.slide <- struct{}{}:
 		default:
@@ -812,15 +823,15 @@ func (a *agents) publish() {
 	current, prev := -1, -1
 	for i, s := range list {
 		rec, _ := a.desktop.record(s.Host)
-		dots[i] = agentDotSpec{s.Kind, titleEmoji(rec.Title), a.pins.has(s.Host)}
+		dots[i] = agentDotSpec{kind: s.Kind, emoji: titleEmoji(rec.Title), pinned: a.pins.has(s.Host)}
 		switch s.ID {
-		case a.ringTo:
+		case a.selection.current:
 			current = i
-		case a.ringFrom:
+		case a.selection.previous:
 			prev = i
 		}
 	}
-	t := a.slideT()
+	t := a.selection.progress()
 	ctx := a.cursorContext()
 	a.mu.Unlock()
 	if a.onContext != nil {
@@ -847,17 +858,13 @@ func (a *agents) cursorContext() *chatContext {
 	return &ctx
 }
 
-func (a *agents) slideT() float64 {
-	return min(1, float64(time.Since(a.ringAt))/float64(agentSlide))
-}
-
 func (a *agents) animateSlide() {
 	for range a.slide {
 		ticker := time.NewTicker(time.Second / animationHz)
 		for range ticker.C {
 			a.publish()
 			a.mu.Lock()
-			done := a.slideT() >= 1
+			done := a.selection.progress() >= 1
 			a.mu.Unlock()
 			if done {
 				break
@@ -941,134 +948,15 @@ func itermUID(s string) string {
 	return ""
 }
 
-type agentPos struct{ x, y, r float64 }
-
-func agentLayout(sizes []int) []agentPos {
-	m := len(sizes)
-	cols := int(math.Ceil(math.Sqrt(float64(m))))
-	rows := (m + cols - 1) / cols
-	cell := 88 / float64(max(cols, rows))
-	var out []agentPos
-	for g, k := range sizes {
-		row, col := g/cols, g%cols
-		inRow := min(cols, m-row*cols)
-		cx := 50 + (float64(col)-float64(inRow-1)/2)*cell
-		cy := 50 + (float64(row)-float64(rows-1)/2)*cell
-		if k == 1 {
-			out = append(out, agentPos{cx, cy, cell * 0.36})
-			continue
-		}
-		ring := cell * 0.27
-		r := min(cell*0.2, math.Pi*ring/float64(k)*0.9)
-		for i := range k {
-			a := -math.Pi/2 + 2*math.Pi*float64(i)/float64(k)
-			out = append(out, agentPos{cx + ring*math.Cos(a), cy + ring*math.Sin(a), r})
-		}
-	}
-	return out
-}
-
-type agentDotSpec struct {
-	kind   string
-	emoji  string
-	pinned bool
-}
-
-var emojiSet = sync.OnceValue(func() map[string]string {
-	set := map[string]string{}
-	for _, g := range emojiGroups {
-		for _, e := range g {
-			set[e] = e
-			set[strings.ReplaceAll(e, "\uFE0F", "")] = e
-		}
-	}
-	return set
-})
-
-func titleEmoji(title string) string {
-	r := []rune(strings.TrimSpace(title))
-	for n := min(len(r), 10); n > 0; n-- {
-		if e, ok := emojiSet()[string(r[:n])]; ok {
-			return e
-		}
-	}
-	return ""
-}
-
-func agentEmoji(b *strings.Builder, x, y, r float64, dot agentDotSpec) {
-	opacity := 1.0
-	switch dot.kind {
-	case agentInput:
-		agentShape(b, x, y, r, `fill="`+amber+`"`)
-	case agentDone:
-		agentShape(b, x, y, r, `fill="#fff"`)
-	case agentWorking:
-		agentShape(b, x, y, r, `fill="`+gray+`"`)
-	case agentRead:
-		agentShape(b, x, y, r-1, `fill="none" stroke="`+gray+`" stroke-width="2"`)
-		opacity = 0.4
-	}
-	size := r * 2.1
-	fmt.Fprintf(b, `<text x="%.1f" y="%.1f" text-anchor="middle" font-family="Apple Color Emoji" font-size="%.1f" opacity="%g" filter="url(#shade)">%s</text>`,
-		x, y+size*0.5, size, opacity, html.EscapeString(dot.emoji))
-}
-
-func agentShape(b *strings.Builder, x, y, r float64, paint string) {
-	fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="%.1f" %s/>`, x, y, r, paint)
-}
-
 func agentsSVG(dots []agentDotSpec, sizes []int, current, prev int, t float64, ctx *chatContext) string {
-	var b strings.Builder
-	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">`)
+	frame := agentTileFrame{dots: dots, groups: sizes, current: current, previous: prev, progress: t}
 	if ctx != nil {
-		fmt.Fprintf(&b, `<rect width="%.1f" height="%d" fill="%s"/>`, min(ctx.Percent, 100), contextBarH, levelColors[levelOf(ctx.Percent)])
+		frame.context = &agentTileContext{percent: ctx.Percent, height: contextBarH, color: levelColors[levelOf(ctx.Percent)]}
 	}
-	switch n := len(dots); {
-	case n == 0:
-		fmt.Fprintf(&b, `<circle cx="50" cy="50" r="7" fill="none" stroke="%s" stroke-width="2.5"/>`, gray)
-	case n > agentMaxDots:
-		fill := "#fff"
-		for _, d := range dots {
-			if d.kind == agentInput {
-				fill = amber
-			}
-		}
-		fmt.Fprintf(&b, `<text x="50" y="50" dy="0.35em" text-anchor="middle" font-family="JetBrains Mono" font-size="56" fill="%s">%d</text>`, fill, n)
-	default:
-		b.WriteString(`<defs><filter id="shade" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-color="#000" flood-opacity="0.6"/></filter></defs>`)
-		pos := agentLayout(sizes)
-		for i, dot := range dots {
-			p := pos[i]
-			if dot.pinned {
-				agentShape(&b, p.x, p.y, p.r+min(p.r*0.45, 6), `fill="`+pink+`"`)
-			}
-			if dot.emoji != "" {
-				agentEmoji(&b, p.x, p.y, p.r, dot)
-				continue
-			}
-			switch dot.kind {
-			case agentInput:
-				agentShape(&b, p.x, p.y, p.r, `fill="`+amber+`"`)
-			case agentDone:
-				agentShape(&b, p.x, p.y, p.r, `fill="#fff"`)
-			case agentRead:
-				agentShape(&b, p.x, p.y, p.r-1, `fill="none" stroke="`+gray+`" stroke-width="2"`)
-			default:
-				agentShape(&b, p.x, p.y, p.r, `fill="`+gray+`"`)
-			}
-		}
-		if current >= 0 {
-			e := t * t * (3 - 2*t)
-			p := pos[current]
-			if prev >= 0 {
-				q := pos[prev]
-				p = agentPos{q.x + (p.x-q.x)*e, q.y + (p.y-q.y)*e, q.r + (p.r-q.r)*e}
-			}
-			fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="#fff" stroke-width="1.5"/>`, p.x, p.y, p.r+2.5)
-		}
-	}
-	b.WriteString(`</svg>`)
-	return dataURI(b.String())
+	return agentTileSVG(frame, agentTileStyle{
+		countFont: stripFont, emojiFont: "Apple Color Emoji",
+		emojiSize: 2.1, emojiBaseline: 1.05, emojiShadow: true,
+	})
 }
 
 func (a *agents) serveJSON(w http.ResponseWriter, _ *http.Request) {

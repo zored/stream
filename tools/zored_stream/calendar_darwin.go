@@ -65,15 +65,6 @@ func calSetDone(id string, done bool) error {
 	return nil
 }
 
-type calText struct {
-	text, tail   string
-	x, y, w, h   float64
-	size         float64
-	rgb, tailRGB uint32
-	center       bool
-	rich         bool
-}
-
 func calPNG(w, h float64, rotate bool, bg uint32, texts []calText) (string, error) {
 	c := C.cal_canvas_new(C.double(w), C.double(h), 4, cBool(rotate))
 	if bg != 0 {

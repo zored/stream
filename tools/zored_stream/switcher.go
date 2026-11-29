@@ -25,6 +25,11 @@ type switchApp struct {
 	name string
 }
 
+type switchWindow struct {
+	title  string
+	target int
+}
+
 type switchJobKind string
 
 const (
@@ -52,7 +57,7 @@ type switcher struct {
 	turned   bool
 	apps     []switchApp
 	app      int
-	titles   []string
+	entries  []switchWindow
 	loaded   bool
 	want     [2]int
 	tile     string
@@ -68,7 +73,7 @@ type switcher struct {
 	jobs     chan switchJob
 	orient   func() (int, error)
 	list     func() ([]switchApp, error)
-	windows  func(pid int) ([]string, error)
+	windows  func(pid int) ([]switchWindow, error)
 	raise    func(pid, window int) error
 	closeWin func(pid, window int) error
 	quit     func(pid int) error
@@ -83,10 +88,10 @@ type switcher struct {
 var switchIdle = tileIcon("window-stack", "#fff")
 
 func newSwitcher(v *vars, o *stripOverlay) *switcher {
-	return &switcher{vars: v, overlay: o, wake: make(chan struct{}, 1), jobs: make(chan switchJob, 4), strips: [2]*emojiStrip{{}, {}},
-		idleTile: switchIdle, orient: readOrientation, list: switchApps, windows: switchWindows, raise: switchRaise,
-		closeWin: switchClose, quit: switchQuit, render: switchPNG, listPNG: switchListPNG, bigPNG: switchBigPNG,
-		idlePNG: switchRecentPNG, badges: unreadBadges, frontPid: switchFrontPid}
+	w := &switcher{vars: v, overlay: o, wake: make(chan struct{}, 1), jobs: make(chan switchJob, 4), strips: [2]*emojiStrip{{}, {}},
+		idleTile: switchIdle, orient: readOrientation}
+	w.initPlatform()
+	return w
 }
 
 func (w *switcher) open() bool {
@@ -157,7 +162,7 @@ func (w *switcher) openLocked() error {
 	for _, a := range apps {
 		left.list = append(left.list, strconv.Itoa(a.pid))
 	}
-	w.app, w.titles, w.loaded, w.tile, w.front, w.want = 0, nil, false, "", -1, [2]int{-1, -1}
+	w.app, w.entries, w.loaded, w.tile, w.front, w.want = 0, nil, false, "", -1, [2]int{-1, -1}
 	w.post(switchJob{kind: jobList, pid: apps[0].pid})
 	w.touch()
 	return nil
@@ -199,9 +204,9 @@ func (w *switcher) work() {
 			continue
 		}
 		read := time.Now()
-		titles, err := w.windows(j.pid)
+		entries, err := w.windows(j.pid)
 		if took := time.Since(read); err != nil || took > 100*time.Millisecond {
-			log.Printf("switcher: %d windows of %d in %s: %v", len(titles), j.pid, took.Round(time.Millisecond), err)
+			log.Printf("switcher: %d windows of %d in %s: %v", len(entries), j.pid, took.Round(time.Millisecond), err)
 		}
 		w.mu.Lock()
 		if w.open() && w.app >= 0 && w.app < len(w.apps) && w.apps[w.app].pid == j.pid {
@@ -210,10 +215,10 @@ func (w *switcher) work() {
 				keep = w.strips[emojiRight].target
 			}
 			right := w.strips[emojiRight]
-			*right = emojiStrip{list: make([]string, len(titles))}
+			*right = emojiStrip{list: make([]string, len(entries))}
 			right.offset = right.clamp(keep)
 			right.target = right.offset
-			w.titles, w.loaded = titles, true
+			w.entries, w.loaded = entries, true
 			w.touch()
 		}
 		w.mu.Unlock()
@@ -275,11 +280,11 @@ func (w *switcher) ring(side int) int {
 
 func (w *switcher) commit() {
 	app := w.ring(emojiLeft)
-	if app != w.app || !w.loaded || len(w.titles) == 0 {
+	if app != w.app || !w.loaded || len(w.entries) == 0 {
 		w.post(switchJob{kind: jobApp, pid: w.apps[app].pid})
 		return
 	}
-	w.post(switchJob{kind: jobWindow, pid: w.apps[app].pid, window: w.ring(emojiRight)})
+	w.post(switchJob{kind: jobWindow, pid: w.apps[app].pid, window: w.entries[w.ring(emojiRight)].target})
 }
 
 func (w *switcher) holdStart() {
@@ -300,8 +305,8 @@ func (w *switcher) holdStep(gen int, quit bool) {
 	w.touch()
 	pid := w.apps[w.app].pid
 	if !quit {
-		if w.loaded && len(w.titles) > 0 {
-			w.post(switchJob{kind: jobClose, pid: pid, window: w.ring(emojiRight)})
+		if w.loaded && len(w.entries) > 0 {
+			w.post(switchJob{kind: jobClose, pid: pid, window: w.entries[w.ring(emojiRight)].target})
 		}
 		time.AfterFunc(switchHoldQuit, func() { w.holdStep(gen, true) })
 		return
@@ -317,7 +322,7 @@ func (w *switcher) holdStep(gen int, quit bool) {
 	left.offset = left.clamp(left.offset)
 	left.target = left.clamp(left.target)
 	*w.strips[emojiRight] = emojiStrip{}
-	w.app, w.titles, w.loaded = -1, nil, false
+	w.app, w.entries, w.loaded = -1, nil, false
 }
 
 func (w *switcher) start(side int, y float64) {
@@ -404,7 +409,7 @@ func (w *switcher) pick() {
 		switch {
 		case app != w.app:
 			*w.strips[emojiRight] = emojiStrip{}
-			w.app, w.titles, w.loaded = app, nil, false
+			w.app, w.entries, w.loaded = app, nil, false
 			kind := jobList
 			if tapped {
 				kind = jobApp
@@ -417,14 +422,14 @@ func (w *switcher) pick() {
 	}
 	if window, ok := w.strips[emojiRight].settled(); ok && w.loaded && w.want[emojiRight] == window {
 		w.want[emojiRight] = -1
-		w.post(switchJob{kind: jobWindow, pid: w.apps[w.app].pid, window: window})
+		w.post(switchJob{kind: jobWindow, pid: w.apps[w.app].pid, window: w.entries[window].target})
 	}
 }
 
 func (w *switcher) rows() []string {
-	rows := make([]string, len(w.titles))
-	for i, t := range w.titles {
-		rows[i] = strings.ToLower(cmp.Or(t, w.apps[w.app].name))
+	rows := make([]string, len(w.entries))
+	for i, entry := range w.entries {
+		rows[i] = strings.ToLower(cmp.Or(entry.title, w.apps[w.app].name))
 	}
 	return rows
 }
@@ -450,7 +455,10 @@ func (w *switcher) idle() {
 	} else {
 		apps = w.recentApps()
 	}
-	dock := w.badges()
+	var dock map[string]string
+	if w.badges != nil {
+		dock = w.badges()
+	}
 	badges := make([]bool, len(apps))
 	key := ""
 	for i, a := range apps {

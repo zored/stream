@@ -30,12 +30,10 @@ import (
 	"unsafe"
 )
 
-type emojiGlyph struct {
-	text    string
-	y, size float64
-	alpha   float64
-	turn    float64
-	pin     bool
+const emojiFont = "Apple Color Emoji"
+
+func emojiInput() (func() ([]string, error), func(string) error) {
+	return emojiRecents, emojiType
 }
 
 func emojiPNG(glyphs []emojiGlyph, ringY float64) (string, error) {

@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 import (
@@ -11,18 +13,19 @@ import (
 	"net/http"
 	"os/exec"
 	"os/user"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
+	usageURL      = "https://api.anthropic.com/api/oauth/usage"
+	usageKeychain = "Claude Code-credentials"
 	oauthTokenURL = "https://platform.claude.com/v1/oauth/token"
 	oauthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 	tokenSkew     = 5 * time.Minute
 	securityStdin = 4032
 )
-
-var errKeychain = errors.New("keychain")
 
 type oauthTokens struct {
 	AccessToken           string `json:"access_token"`
@@ -143,4 +146,52 @@ func writeCredentials(doc map[string]any) error {
 		return fmt.Errorf("%w: write: %v: %s", errKeychain, err, out)
 	}
 	return nil
+}
+
+func (u *usage) get() ([]json.RawMessage, []limit, time.Duration, time.Time, error) {
+	u.mu.Lock()
+	force := u.forceRefresh
+	u.mu.Unlock()
+	token, err := u.claudeToken(force)
+	if err != nil {
+		return nil, nil, 0, time.Time{}, err
+	}
+	req, err := http.NewRequest(http.MethodGet, usageURL, nil)
+	if err != nil {
+		return nil, nil, 0, time.Time{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	resp, err := u.http.Do(req)
+	if err != nil {
+		return nil, nil, 0, time.Time{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, 0, time.Time{}, err
+	}
+	u.mu.Lock()
+	u.forceRefresh = resp.StatusCode == http.StatusUnauthorized
+	u.mu.Unlock()
+	if resp.StatusCode != http.StatusOK {
+		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return nil, nil, time.Duration(retry) * time.Second, time.Time{}, fmt.Errorf("%s: %.120s", resp.Status, body)
+	}
+	var data struct {
+		Limits []json.RawMessage `json:"limits"`
+	}
+	if err := json.Unmarshal(body, &data); err != nil {
+		return nil, nil, 0, time.Time{}, err
+	}
+	if len(data.Limits) == 0 {
+		return nil, nil, 0, time.Time{}, fmt.Errorf("no limits in %.120s", body)
+	}
+	limits := make([]limit, len(data.Limits))
+	for i, r := range data.Limits {
+		if err := json.Unmarshal(r, &limits[i]); err != nil {
+			return nil, nil, 0, time.Time{}, fmt.Errorf("limit %s: %w", r, err)
+		}
+	}
+	return data.Limits, limits, 0, time.Now(), nil
 }

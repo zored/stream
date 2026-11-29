@@ -185,10 +185,10 @@ func TestUsageWaitSurvivesSleep(t *testing.T) {
 
 func TestUsageRetryAfterOffline(t *testing.T) {
 	now := time.Now()
-	offline := fmt.Errorf("token refresh: %w", &url.Error{Op: "Post", URL: oauthTokenURL, Err: &net.OpError{
+	offline := fmt.Errorf("token refresh: %w", &url.Error{Op: "Post", URL: "https://example.invalid/token", Err: &net.OpError{
 		Op: "proxyconnect", Net: "tcp", Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "squid.ai-proxy.vk.team", IsNotFound: true}},
 	}})
-	timeout := &url.Error{Op: "Get", URL: usageURL, Err: timeoutErr{}}
+	timeout := &url.Error{Op: "Get", URL: "https://example.invalid/usage", Err: timeoutErr{}}
 	for _, c := range []struct {
 		name     string
 		err      error
@@ -236,5 +236,19 @@ func TestStripTextNoHalo(t *testing.T) {
 	}
 	if i := strings.Index(s, `fill="#fff">fable`); i < 0 || i < strings.Index(s, `clip-path="url(#rest)"`) {
 		t.Errorf("white label outside the rest clip: %s", s)
+	}
+}
+
+func TestCoverReleasePreservesNewStripOwner(t *testing.T) {
+	oldPost := postVar
+	postVar = func(string, string) error { return nil }
+	t.Cleanup(func() { postVar = oldPost })
+	v := &vars{sent: map[string]string{}}
+	u := &usage{vars: v}
+	u.cover("agents", "agent title")
+	u.cover("chats", "chat message")
+	u.cover("agents", "")
+	if got := v.sent["ai_strip_svg"]; got != "chat message" {
+		t.Fatalf("closing old cover displayed %q", got)
 	}
 }

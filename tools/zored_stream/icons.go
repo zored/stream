@@ -2,12 +2,14 @@ package main
 
 import (
 	"embed"
+	"encoding/base64"
 	"fmt"
 	"html"
 	"strings"
 )
 
 const (
+	stripFont    = "JetBrains Mono"
 	iconSize     = 56.0
 	iconCY       = 38.0
 	captionY     = 89.0
@@ -57,4 +59,8 @@ func captionText(caption, font string) string {
 func iconAt(name, color string, cx, cy, size float64) string {
 	return fmt.Sprintf(`<g transform="translate(%g %g) scale(%g)" fill="%s">%s</g>`,
 		cx-size/2, cy-size/2, size/16, color, iconBody(name))
+}
+
+func dataURI(svg string) string {
+	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
 }

@@ -9,6 +9,9 @@ import "C"
 
 import (
 	"fmt"
+	"log"
+	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -81,4 +84,99 @@ func cBool(b bool) C.int {
 		return 1
 	}
 	return 0
+}
+
+func (h *headphones) poll() {
+	devices, err := audioDevices()
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	on, output, err := headphonesActive(devices)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	h.mu.Lock()
+	arrived := h.seen != nil && speakersArrived(h.seen, devices)
+	h.seen = deviceKeys(devices)
+	h.output = strings.ToLower(output)
+	if !h.busy {
+		h.on = on
+	}
+	auto := arrived && !h.busy && !h.on
+	h.mu.Unlock()
+	if auto {
+		route, err := speakersRoute(devices)
+		if err == nil {
+			err = applyRoute(route)
+		}
+		if err != nil {
+			log.Print(err)
+		} else {
+			log.Printf("headphones: auto route %s / %s", route.output.name, route.input.name)
+		}
+	}
+	h.publish()
+}
+
+func headphonesActive(devices []audioDevice) (bool, string, error) {
+	id, err := audioDefault(false)
+	if err != nil {
+		return false, "", err
+	}
+	for _, d := range devices {
+		if d.id == id {
+			return d.transport == "blue", d.name, nil
+		}
+	}
+	return false, "", nil
+}
+
+func switchHeadphones(on bool) error {
+	if !on {
+		devices, err := audioDevices()
+		if err != nil {
+			return err
+		}
+		route, err := builtinRoute(devices)
+		if err != nil {
+			return err
+		}
+		if err := applyRoute(route); err != nil {
+			return err
+		}
+		return btDisconnect(headphonesAddress)
+	}
+	connected, err := btConnected(headphonesAddress)
+	if err != nil {
+		return err
+	}
+	if !connected {
+		if err := btConnect(headphonesAddress); err != nil {
+			return err
+		}
+	}
+	deadline := time.Now().Add(headphonesWait)
+	for {
+		devices, err := audioDevices()
+		if err != nil {
+			return err
+		}
+		route, err := headphonesRoute(devices)
+		if err == nil {
+			return applyRoute(route)
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+func applyRoute(r audioRoute) error {
+	if err := audioSetDefault(false, r.output.id); err != nil {
+		return err
+	}
+	return audioSetDefault(true, r.input.id)
 }

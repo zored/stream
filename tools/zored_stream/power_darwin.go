@@ -80,6 +80,13 @@ import (
 	"strings"
 )
 
+func newPower(v *vars) *power {
+	return &power{vars: v, os: powerBackend{
+		active: amphetamineActive, start: startAmphetamine, end: endAmphetamine, asserted: amphetamineAsserted,
+		activity: declareUserActivity, sleep: sleepSystem, screensOff: displaysAsleep, locked: screenLocked,
+	}}
+}
+
 func sleepSystem() error {
 	if r := C.sleepNow(); r != C.kIOReturnSuccess {
 		return fmt.Errorf("IOPMSleepSystem: 0x%x", uint32(r))

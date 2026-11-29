@@ -44,6 +44,14 @@ type emojiStrip struct {
 	mirror         bool
 }
 
+type emojiGlyph struct {
+	text    string
+	y, size float64
+	alpha   float64
+	turn    float64
+	pin     bool
+}
+
 type emoji struct {
 	mu       sync.Mutex
 	vars     *vars
@@ -63,7 +71,8 @@ type emoji struct {
 }
 
 func newEmoji(v *vars, o *stripOverlay) *emoji {
-	return &emoji{vars: v, overlay: o, idle: emojiIdle, wake: make(chan struct{}, 1), recents: emojiRecents, orient: readOrientation, send: emojiType, render: emojiPNG,
+	recents, send := emojiInput()
+	return &emoji{vars: v, overlay: o, idle: emojiIdle, wake: make(chan struct{}, 1), recents: recents, orient: readOrientation, send: send, render: emojiPNG,
 		strips: [2]*emojiStrip{{}, {}}}
 }
 
@@ -359,7 +368,7 @@ var emojiCategories = []string{"🕘", "😀", "👋", "🐻", "🍔", "⚽", "�
 var emojiIdle = tileIcon("emoji-smile", "#fff")
 
 func emojiIdleImage(recents []string) string {
-	return captionTile("emoji-smile", "#fff", strings.Join(recents[:min(3, len(recents))], ""), "Apple Color Emoji")
+	return captionTile("emoji-smile", "#fff", strings.Join(recents[:min(3, len(recents))], ""), emojiFont)
 }
 
 func emojiTileImage(text string, size float64) string {

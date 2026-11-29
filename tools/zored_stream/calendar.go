@@ -19,8 +19,6 @@ const (
 	calHorizon   = 7 * 24 * time.Hour
 	calSoon      = 5 * time.Minute
 	amberRGB     = 0xFFD60A
-	grayRGB      = 0x808080
-	whiteRGB     = 0xFFFFFF
 	greenRGB     = 0x00FF00
 	soonBgRGB    = 0x0E4420
 )

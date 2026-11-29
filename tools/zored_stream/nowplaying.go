@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,21 +21,25 @@ const (
 	nowPlayingRestart = time.Second
 	titleHold         = 3 * time.Second
 	yandexMusic       = "ru.yandex.desktop.music"
+	spotifyMusic      = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"
 	svgFont           = 100
-	stripFont         = "JetBrains Mono"
 	stripScaleX       = 0.85
 	svgHeight         = 250
 	svgMinWidth       = svgHeight * 270 / 60
 	stripMaxRunes     = 23
 )
 
+func supportsTrackLike(app string) bool { return app == yandexMusic || app == spotifyMusic }
+
 var hearts = map[string]string{
 	"liked":    `<g transform="scale(1.5)" fill="#fff">` + iconBody("heart-fill") + `</g>`,
+	"pending":  `<g transform="scale(1.5)" fill="#fff" opacity="0.5">` + iconBody("heart-fill") + `</g>`,
 	"disliked": `<g transform="scale(1.5)" fill="#fff">` + iconBody("heartbreak-fill") + `</g>`,
 }
 
 const (
 	dislikeShown = 2 * time.Second
+	likeTimeout  = 5 * time.Second
 	trackFadeFor = 150 * time.Millisecond
 )
 
@@ -50,6 +53,11 @@ type track struct {
 	Elapsed  float64 `json:"elapsed"`
 	Rate     float64 `json:"rate"`
 	At       float64 `json:"at"`
+	like     string
+}
+
+func (t track) sameTrack(other track) bool {
+	return t.Title != "" && t.App == other.App && t.Title == other.Title && t.Artist == other.Artist
 }
 
 func (t track) position(now time.Time) float64 {
@@ -69,6 +77,8 @@ type nowPlaying struct {
 	heldUntil   time.Time
 	like        string
 	likeTitle   string
+	pendingLike *pendingLike
+	trackLikes  bool
 	dislikedAt  time.Time
 	shownKey    string
 	vars        *vars
@@ -86,7 +96,7 @@ func (n *nowPlaying) run() {
 }
 
 func (n *nowPlaying) session() error {
-	cmd := exec.Command("/usr/bin/perl", n.script, n.lib)
+	cmd := nowPlayingCommand(n.script, n.lib)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -100,7 +110,7 @@ func (n *nowPlaying) session() error {
 		return err
 	}
 	n.mu.Lock()
-	n.commands = in
+	n.commands = nowPlayingWriter(in)
 	n.mu.Unlock()
 	defer func() {
 		n.mu.Lock()
@@ -128,6 +138,17 @@ func (n *nowPlaying) session() error {
 
 func (n *nowPlaying) update(t track) {
 	n.mu.Lock()
+	if t.sameTrack(n.current) {
+		t.like = n.current.like
+	} else {
+		n.pendingLike = nil
+	}
+	if n.trackLikes && t.like == "" {
+		t.like = "off"
+		if supportsTrackLike(t.App) {
+			t.like = "unknown"
+		}
+	}
 	if t.Title == "" && n.current.Title != "" {
 		n.heldUntil = time.Now().Add(titleHold)
 		time.AfterFunc(titleHold, n.publish)
@@ -151,6 +172,12 @@ func (n *nowPlaying) publish() {
 	if !sameTitle(t.Title, n.likeTitle) || like == "disliked" && time.Since(n.dislikedAt) >= dislikeShown {
 		like = ""
 	}
+	if t.like != "" {
+		like = t.like
+	}
+	if n.pendingLike != nil {
+		like = "pending"
+	}
 	key := t.Artist + "\x00" + t.Title
 	fade := n.shownKey != "" && key != n.shownKey
 	n.shownKey = key
@@ -170,6 +197,9 @@ func (n *nowPlaying) publish() {
 	n.vars.set("np_artist", t.Artist)
 	n.vars.set("np_track", trackText)
 	n.vars.set("np_svg", trackSVG(t, like))
+	if t.like != "" {
+		n.vars.set("ym_like", t.like)
+	}
 	n.vars.set("np_playing", playing)
 	n.vars.set("np_app", t.App)
 	n.vars.set("np_art", coverURI(t))
@@ -234,10 +264,68 @@ func sameTitle(a, b string) bool {
 	return a != "" && b != "" && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a))
 }
 
+type pendingLike struct {
+	before   string
+	accepted bool
+}
+
+func (p *pendingLike) confirmed(state string) bool {
+	return p.accepted && (state == "liked" || state == "none") && state != p.before
+}
+
+func (n *nowPlaying) beginLike(t track) *pendingLike {
+	n.mu.Lock()
+	if !supportsTrackLike(t.App) || !t.sameTrack(n.current) || n.pendingLike != nil {
+		n.mu.Unlock()
+		return nil
+	}
+	before := n.current.like
+	if before == "" && sameTitle(t.Title, n.likeTitle) {
+		before = n.like
+	}
+	if before == "disliked" {
+		before = "none"
+	}
+	p := &pendingLike{before: before}
+	n.pendingLike = p
+	n.mu.Unlock()
+	time.AfterFunc(likeTimeout, func() { n.finishLike(p, false) })
+	n.publish()
+	return p
+}
+
+func (n *nowPlaying) finishLike(p *pendingLike, accepted bool) {
+	n.mu.Lock()
+	if p == nil || n.pendingLike != p {
+		n.mu.Unlock()
+		return
+	}
+	p.accepted = accepted
+	if !accepted {
+		n.pendingLike = nil
+	}
+	n.mu.Unlock()
+	if !accepted {
+		n.publish()
+	}
+}
+
+// confirmLikeLocked only receives state readings matched to the current track.
+func (n *nowPlaying) confirmLikeLocked(state string) bool {
+	if n.pendingLike == nil || !n.pendingLike.confirmed(state) {
+		return false
+	}
+	n.pendingLike = nil
+	return true
+}
+
 func (n *nowPlaying) setLike(title, state string) {
 	n.mu.Lock()
 	changed := n.like != state || n.likeTitle != title
 	n.like, n.likeTitle = state, title
+	if n.current.App == yandexMusic && sameTitle(n.current.Title, title) && n.confirmLikeLocked(state) {
+		changed = true
+	}
 	if changed && state == "disliked" {
 		n.dislikedAt = time.Now()
 		time.AfterFunc(dislikeShown, n.publish)
@@ -280,7 +368,7 @@ func shorten(s string) string {
 
 func trackSVG(t track, like string) string {
 	heart := ""
-	if t.App == yandexMusic {
+	if t.App == yandexMusic || t.App == spotifyMusic && t.like != "" {
 		heart = hearts[like]
 	}
 	return stripSVG(t.Artist, t.Title, "#fff", heart)

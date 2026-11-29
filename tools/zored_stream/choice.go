@@ -1,3 +1,5 @@
+//go:build darwin
+
 package main
 
 import (
@@ -11,13 +13,13 @@ import (
 )
 
 const (
-	choiceButtons   = 8
+	choiceButtons    = 8
 	choicePollEvery  = 500 * time.Millisecond
 	choiceShownEvery = time.Second
-	choicePicked    = 0x00FF00
-	choiceLive      = 0xFF0000
-	choicePrimary   = 0xFFFFFF
-	choiceKeepPolls = 3
+	choicePicked     = 0x00FF00
+	choiceLive       = 0xFF0000
+	choicePrimary    = 0xFFFFFF
+	choiceKeepPolls  = 3
 )
 
 type choiceOption struct {

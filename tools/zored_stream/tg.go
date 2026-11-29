@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os/exec"
 	"slices"
 	"sort"
 	"strconv"
@@ -27,18 +26,10 @@ const (
 	tgMutedHistEvery = time.Minute
 )
 
-func keychain(ctx context.Context, account string) (string, error) {
-	out, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", "tg-digest", "-a", account, "-w").Output()
-	if err != nil {
-		return "", fmt.Errorf("keychain tg-digest/%s: %w", account, err)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
 func tgClient(ctx context.Context, h telegram.UpdateHandler) (*telegram.Client, error) {
 	var creds [3]string
 	for i, a := range []string{"api_id", "api_hash", "session"} {
-		v, err := keychain(ctx, a)
+		v, err := telegramCredential(ctx, a)
 		if err != nil {
 			return nil, err
 		}

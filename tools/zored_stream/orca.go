@@ -1,16 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,10 +14,7 @@ import (
 )
 
 const (
-	orcaCLI      = "/Applications/Orca.app/Contents/Resources/bin/orca"
-	orcaProfile  = "Library/Application Support/orca-dev-copy"
 	orcaPoll     = 15 * time.Second
-	orcaTimeout  = 10 * time.Second
 	orcaTabWait  = 6 * time.Second
 	orcaTabEvery = 100 * time.Millisecond
 )
@@ -183,31 +175,32 @@ func (o *orca) psAll() ([]orcaSpace, error) {
 }
 
 type orca struct {
-	mu       sync.Mutex
-	vars     *vars
-	strip    func(uri string)
-	run      func(args ...string) ([]byte, error)
-	press    func(name string) error
-	markRead func(name string) error
-	closeTab func(name string) error
-	front    func() error
-	wake     chan struct{}
-	spaces   []orcaSpace
-	failed   bool
-	space    string
-	chat     int
-	till     time.Time
-	covered  bool
-	knobDown bool
-	shown    string
-	full     map[string]string
-	scrollTo float64
-	scrollAt float64
-	kick     chan struct{}
-	push     int
-	pushTo   float64
-	pushAt   float64
-	pushGen  int
+	mu           sync.Mutex
+	vars         *vars
+	strip        func(uri string)
+	run          func(args ...string) ([]byte, error)
+	press        func(name string) error
+	markRead     func(name string) error
+	closeTab     func(name string) error
+	front        func() error
+	openSelected func(orcaChat) error
+	wake         chan struct{}
+	spaces       []orcaSpace
+	failed       bool
+	space        string
+	chat         int
+	till         time.Time
+	covered      bool
+	knobDown     bool
+	shown        string
+	full         map[string]string
+	scrollTo     float64
+	scrollAt     float64
+	kick         chan struct{}
+	push         int
+	pushTo       float64
+	pushAt       float64
+	pushGen      int
 }
 
 const (
@@ -217,26 +210,9 @@ const (
 )
 
 func newOrca(v *vars, strip func(string)) *orca {
-	return &orca{vars: v, strip: strip, run: orcaRun, press: orcaPressRow, markRead: orcaMarkRead, closeTab: orcaCloseTab, front: orcaFront, wake: make(chan struct{}, 1),
-		full: map[string]string{}, kick: make(chan struct{}, 1)}
-}
-
-func orcaRun(args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), orcaTimeout)
-	defer cancel()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("orca: home dir: %w", err)
-	}
-	cmd := exec.CommandContext(ctx, orcaCLI, args...)
-	cmd.Env = append(os.Environ(), "ORCA_USER_DATA_PATH="+filepath.Join(home, orcaProfile))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("orca %s: %w %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
+	o := &orca{vars: v, strip: strip, wake: make(chan struct{}, 1), full: map[string]string{}, kick: make(chan struct{}, 1)}
+	configureOrca(o)
+	return o
 }
 
 func (o *orca) poll() {
@@ -539,6 +515,9 @@ func (o *orca) open() error {
 }
 
 func (o *orca) openChat(c orcaChat) error {
+	if o.press == nil {
+		return o.openSelected(c)
+	}
 	if err := o.front(); err != nil {
 		return err
 	}

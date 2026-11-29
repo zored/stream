@@ -34,19 +34,20 @@ const (
 )
 
 type scroller struct {
-	mu      sync.Mutex
-	accel   accel
-	file    string
-	tab     bool
-	pressed bool
-	turned  bool
-	held    modifier
-	timer   *time.Timer
-	appEnd  time.Time
-	now     func() time.Time
-	wheel   func(vertical, horizontal int) error
-	modKey  func(m modifier, down bool) error
-	tabKey  func(m modifier, c chord, shift bool) error
+	mu             sync.Mutex
+	accel          accel
+	file           string
+	tab            bool
+	pressed        bool
+	turned         bool
+	held           modifier
+	timer          *time.Timer
+	appEnd         time.Time
+	skipAppWindows bool
+	now            func() time.Time
+	wheel          func(vertical, horizontal int) error
+	modKey         func(m modifier, down bool) error
+	tabKey         func(m modifier, c chord, shift bool) error
 }
 
 func newScroller(file string) (*scroller, error) {
@@ -78,7 +79,7 @@ func (s *scroller) hold(down bool) error {
 	if err := s.releaseLocked(); err != nil {
 		return err
 	}
-	if switched {
+	if switched && !s.skipAppWindows {
 		s.appEnd = s.now().Add(appWindows)
 	}
 	if down {

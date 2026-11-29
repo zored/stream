@@ -19,23 +19,14 @@ const (
 	lockCY           = 6 + lockSize/2
 )
 
-var (
-	amphActive   = amphetamineActive
-	amphStart    = startAmphetamine
-	amphEnd      = endAmphetamine
-	userActivity = declareUserActivity
-	systemSleep  = sleepSystem
-	screensOff   = displaysAsleep
-	locked       = screenLocked
-)
-
 const touchEvery = 5 * time.Second
 
-var touched = &activity{}
+var touched = &activity{declare: declareUserActivity}
 
 type activity struct {
-	mu   sync.Mutex
-	last time.Time
+	mu      sync.Mutex
+	last    time.Time
+	declare func() error
 }
 
 func (a *activity) touch() {
@@ -46,10 +37,21 @@ func (a *activity) touch() {
 	}
 	a.mu.Unlock()
 	if due {
-		if err := userActivity(); err != nil {
+		if err := a.declare(); err != nil {
 			log.Print(err)
 		}
 	}
+}
+
+type powerBackend struct {
+	active     func() (bool, error)
+	start      func() error
+	end        func() error
+	asserted   func() (bool, error)
+	activity   func() error
+	sleep      func() error
+	screensOff func() (bool, error)
+	locked     func() (bool, error)
 }
 
 type power struct {
@@ -60,10 +62,7 @@ type power struct {
 	readAt time.Time
 	downAt time.Time
 	timers []*time.Timer
-}
-
-func newPower(v *vars) *power {
-	return &power{vars: v}
+	os     powerBackend
 }
 
 func (p *power) awake() bool {
@@ -80,12 +79,12 @@ func (p *power) publish() {
 
 func (p *power) publishLocked() {
 	held := time.Since(p.downAt)
-	dark, err := screensOff()
+	dark, err := p.os.screensOff()
 	if err != nil {
 		log.Print(err)
 	}
 	dark = dark && !p.active
-	lock, err := locked()
+	lock, err := p.os.locked()
 	if err != nil {
 		log.Print(err)
 	}
@@ -104,25 +103,25 @@ func (p *power) publishLocked() {
 }
 
 func (p *power) poll() {
-	asserted, err := amphetamineAsserted()
-	if err != nil {
-		log.Print(err)
-		return
-	}
-	p.mu.Lock()
-	fresh := !p.readAt.IsZero() && asserted == p.active && (!asserted || time.Since(p.readAt) < awakeRereadEvery)
-	p.mu.Unlock()
-	if fresh {
-		return
-	}
-	active, err := amphActive()
-	if err != nil {
-		log.Print(err)
-		return
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.active, p.readAt = active, time.Now()
+	if p.os.asserted != nil {
+		asserted, err := p.os.asserted()
+		if err != nil {
+			log.Print(err)
+			return
+		}
+		fresh := !p.readAt.IsZero() && asserted == p.active && (!asserted || time.Since(p.readAt) < awakeRereadEvery)
+		if fresh {
+			return
+		}
+	}
+	active, err := p.os.active()
+	if err != nil {
+		log.Print(err)
+	} else {
+		p.active, p.readAt = active, time.Now()
+	}
 	p.publishLocked()
 }
 
@@ -150,26 +149,31 @@ func (p *power) up() error {
 	defer p.publishLocked()
 	switch {
 	case held < sleepArmAfter:
-		return p.toggle()
+		return p.toggleLocked()
 	case held < sleepCancelAfter:
+		active, err := p.os.active()
+		if err != nil {
+			return err
+		}
+		p.active, p.readAt = active, time.Now()
 		if err := p.end(); err != nil {
 			return err
 		}
 		p.publishLocked()
-		return systemSleep()
+		return p.os.sleep()
 	}
 	return nil
 }
 
-// toggle asks Amphetamine first: "start new session" over a running one ends it and starts again, and every end can sleep a lid-closed Mac.
-func (p *power) toggle() error {
-	active, err := amphActive()
+// toggleLocked asks Amphetamine first: "start new session" over a running one ends it and starts again, and every end can sleep a lid-closed Mac.
+func (p *power) toggleLocked() error {
+	active, err := p.os.active()
 	if err != nil {
 		return err
 	}
 	p.active, p.readAt = active, time.Now()
 	if !active {
-		if err := amphStart(); err != nil {
+		if err := p.os.start(); err != nil {
 			return err
 		}
 		p.active = true
@@ -178,14 +182,14 @@ func (p *power) toggle() error {
 	if err := p.end(); err != nil {
 		return err
 	}
-	return userActivity()
+	return p.os.activity()
 }
 
 func (p *power) end() error {
 	if !p.active {
 		return nil
 	}
-	if err := amphEnd(); err != nil {
+	if err := p.os.end(); err != nil {
 		return err
 	}
 	p.active = false

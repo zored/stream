@@ -46,7 +46,26 @@ func TestChatsTextStripScrolls(t *testing.T) {
 	if chatsTextStrip(long, 0, 0) == chatsTextStrip(long, chatsLineH, 0) {
 		t.Fatal("offset must move the text")
 	}
-	if chatsTextStrip("short", 0, 0) == chatsTextStrip("short", 0, 0.5) || chatsTextStrip("short", 0, 0.5) == chatsTextStrip("short", 0, -0.5) {
-		t.Fatal("push bar must show on its edge")
+}
+
+func TestChatsReadEyeAndEndBar(t *testing.T) {
+	wantEye := tileIcon("eye-closed", gray)
+	if chatsTileImage(nil, false, time.Time{}) != wantEye || chatsPickImage(nil, 0, 0, time.Time{}) != wantEye {
+		t.Fatal("empty browse and idle tiles must show the closed gray eye")
+	}
+	plain := chatsTextStrip("Hello", 0, 0)
+	for _, tc := range []struct {
+		push float64
+		want chatsBar
+	}{
+		{0.5, chatsBar{4, 46, 125, 2}},
+		{-0.5, chatsBar{129, 0, 125, 2}},
+	} {
+		if got := chatsEndBar(stripDrawH, stripDrawW, tc.push); got != tc.want {
+			t.Errorf("end bar at %g: got %+v, want %+v", tc.push, got, tc.want)
+		}
+		if frame := chatsTextStrip("Hello", 0, tc.push); frame == "" || frame == plain {
+			t.Errorf("missing end bar at %g", tc.push)
+		}
 	}
 }

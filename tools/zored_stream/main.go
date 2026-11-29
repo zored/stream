@@ -1,84 +1,27 @@
+//go:build darwin
+
 package main
 
 import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 const (
-	companionVars = "http://127.0.0.1:8000/api/custom-variable/"
 	pollEvery     = 250 * time.Millisecond
 	resendEvery   = 10 * time.Second
 	progressEvery = 3 * time.Second
 )
-
-var client = &http.Client{Timeout: time.Second}
-
-var postVar = post
-
-type vars struct {
-	mu   sync.Mutex
-	sent map[string]string
-}
-
-func (v *vars) set(name, value string) {
-	v.mu.Lock()
-	if v.sent[name] == value {
-		v.mu.Unlock()
-		return
-	}
-	v.sent[name] = value
-	v.mu.Unlock()
-	if err := postVar(name, value); err != nil {
-		log.Printf("set %s: %v", name, err)
-		v.mu.Lock()
-		delete(v.sent, name)
-		v.mu.Unlock()
-	}
-}
-
-func (v *vars) forget() {
-	v.mu.Lock()
-	clear(v.sent)
-	v.mu.Unlock()
-}
-
-func post(name, value string) error {
-	resp, err := client.Post(companionVars+name+"/value", "application/json", strings.NewReader(strconv.Quote(value)))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, body)
-	}
-	return nil
-}
-
-func handle(mux *http.ServeMux, path string, action func() error) {
-	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
-		if err := action(); err != nil {
-			log.Printf("%s: %v", path, err)
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-}
 
 func handleValue(mux *http.ServeMux, path string, action func() (int, error)) {
 	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
@@ -252,7 +195,7 @@ func main() {
 	go dict.run()
 	go every(dictatePollEvery, dict.poll)
 	var ag *agents
-	oc := newOrca(v, us.cover)
+	oc := newOrca(v, func(uri string) { us.cover("orca", uri) })
 	var cs *chats
 	go serve(*aiAddr, func(mux *http.ServeMux) {
 		handle(mux, "/dictation/down", func() error { return dict.push(true) })
@@ -436,7 +379,7 @@ func main() {
 		trackPress := func(down bool, act func() error) func() error {
 			return func() error {
 				hints.press("l1", down)
-				if took, err := cs.knob(down); took {
+				if took, err := cs.knob(0, down); took {
 					return err
 				}
 				return act()
@@ -452,7 +395,7 @@ func main() {
 		log.Fatal(err)
 	}
 	tm.release = sc.release
-	cal := newCalendar(v, sc.release, us.cover)
+	cal := newCalendar(v, sc.release, func(uri string) { us.cover("calendar", uri) })
 	go cal.poll()
 	go every(calPollEvery, cal.poll)
 	tile24 := &slot{vars: v, name: "tile_24", layers: []layer{
@@ -470,7 +413,7 @@ func main() {
 			return cal.press()
 		})
 	})
-	cs = newChats(v, sc.release, us.cover)
+	cs = newChats(v, sc.release, func(uri string) { us.cover("chats", uri) })
 	cs.blocked = c.inCall
 	go cs.animate()
 	go cs.run(context.Background(), "tg", tgChats)
@@ -665,7 +608,7 @@ func main() {
 			if took, err := pk.press(emojiLeft); took {
 				return err
 			}
-			if took, err := cs.knob(true); took {
+			if took, err := cs.knob(0, true); took {
 				return err
 			}
 			return vol.toggleMute()
@@ -673,7 +616,7 @@ func main() {
 		handle(mux, "/volume/release", func() error {
 			hints.press("l0", false)
 			pk.release(emojiLeft)
-			_, err := cs.knob(false)
+			_, err := cs.knob(0, false)
 			return err
 		})
 		handle(mux, "/nowplaying/show", func() error { np.glyph.show(); return nil })

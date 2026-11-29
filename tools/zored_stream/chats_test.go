@@ -96,6 +96,7 @@ func TestChatsKnobTurnStartsBrowse(t *testing.T) {
 	c := newChats(&vars{sent: map[string]string{}}, func() {}, func(string) {})
 	now := time.Now()
 	c.set("tg", []chatEntry{{id: "a", unread: 1, at: now}, {id: "b", unread: 1, at: now.Add(-time.Minute)}})
+	t.Cleanup(c.close)
 	c.knobTurn(1)
 	if !c.browsing() || c.pick != 0 {
 		t.Fatalf("browsing=%v pick=%d", c.browsing(), c.pick)
@@ -167,7 +168,7 @@ func chatsFixture(t *testing.T) *chats {
 	c := newChats(&vars{sent: map[string]string{}}, func() {}, func(string) {})
 	now := time.Now()
 	c.set("tg", []chatEntry{{id: "a", unread: 2, at: now, msgs: []chatMsg{{text: "1"}, {text: "2"}}}, {id: "b", unread: 1, at: now.Add(-time.Minute)}})
-	c.strip = func(string) {}
+	t.Cleanup(c.close)
 	return c
 }
 
@@ -252,5 +253,33 @@ func TestChatsHoldMarksReadAndEatsRelease(t *testing.T) {
 	c.down()
 	if err := c.up(); err != nil || opened != "a" {
 		t.Fatalf("tap in browse must open, opened %q", opened)
+	}
+}
+
+func TestChatReleaseAfterBrowseCloses(t *testing.T) {
+	oldPost := postVar
+	postVar = func(string, string) error { return nil }
+	t.Cleanup(func() { postVar = oldPost })
+	c := newChats(&vars{sent: map[string]string{}}, func() {}, func(string) {})
+	c.opener = func(url string) error { t.Errorf("opened %q after browse closed", url); return nil }
+	c.set("tg", []chatEntry{{app: "tg", id: "a", unread: 1, open: "a"}})
+	if err := c.knobTurn(1); err != nil {
+		t.Fatal(err)
+	}
+	if took, err := c.knob(0, true); !took || err != nil {
+		t.Fatalf("scroll knob press = %v, %v", took, err)
+	}
+	if took, err := c.knob(1, false); took || err != nil {
+		t.Fatalf("unmatched message knob release = %v, %v", took, err)
+	}
+	if err := c.pressDown(1); err != nil {
+		t.Fatal(err)
+	}
+	c.close()
+	if took, err := c.knob(0, false); !took || err != nil {
+		t.Fatalf("scroll knob release = %v, %v", took, err)
+	}
+	if err := c.pressUp(1); err != nil || c.capturing() {
+		t.Fatalf("chat knob release reopened browse, error = %v", err)
 	}
 }

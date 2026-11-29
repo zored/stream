@@ -60,7 +60,7 @@ func TestCanvasConcurrentStress(t *testing.T) {
 					t.Errorf("calPNG uri %.40q", uri)
 					return
 				}
-				if uri := chatsLayersPNG(90, 90, layers); !strings.HasPrefix(uri, "data:image/jpeg;base64,") {
+				if uri := chatsLayersImage(90, 90, layers); !strings.HasPrefix(uri, "data:image/jpeg;base64,") {
 					t.Errorf("chats uri %.40q", uri)
 					return
 				}

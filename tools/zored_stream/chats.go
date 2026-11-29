@@ -4,13 +4,58 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
+
+type calText struct {
+	text, tail   string
+	x, y, w, h   float64
+	size         float64
+	rgb, tailRGB uint32
+	center       bool
+	rich         bool
+}
+
+type chatsDisc struct {
+	avatar    []byte
+	cx, cy, r float64
+	rgb       uint32
+	square    bool
+}
+
+type chatsLayer struct {
+	discs []chatsDisc
+	texts []calText
+	alpha float64
+}
+
+func capped(n, max int) string {
+	if n > max {
+		return fmt.Sprintf("%d+", max)
+	}
+	return strconv.Itoa(n)
+}
+
+func ago(at, now time.Time) string {
+	d := now.Sub(at)
+	switch {
+	case at.IsZero():
+		return ""
+	case d < time.Hour:
+		return capped(int(d.Minutes()), 59) + "m"
+	case d < 24*time.Hour:
+		return capped(int(d.Hours()), 23) + "h"
+	default:
+		return capped(int(d.Hours()/24), 9) + "d"
+	}
+}
 
 const (
 	chatsBrowseFor  = 5 * time.Second
@@ -51,37 +96,44 @@ type chatEntry struct {
 	read   func(context.Context) error
 }
 
+type chatPress struct {
+	generation int
+	browseID   uint64
+	down       bool
+	held       bool
+}
+
 type chatSource func(ctx context.Context, push func([]chatEntry)) error
 
 type chats struct {
-	mu         sync.Mutex
-	vars       *vars
-	release    func()
-	strip      func(uri string)
-	byApp      map[string][]chatEntry
-	list       []chatEntry
-	browseTill time.Time
-	covered    bool
-	pick       int
-	knobDown   bool
-	opener     func(url string) error
-	slideGen   int
-	sliding    bool
-	msg        int
-	scrollTo   float64
-	scrollAt   float64
-	kick       chan struct{}
-	holdGen    int
-	holding    bool
-	held       bool
-	hidden     map[string]time.Time
-	photo      int
-	photos     *photos
-	blocked    func() bool
-	push       int
-	pushTo     float64
-	pushAt     float64
-	pushGen    int
+	claimStrips func()
+	mu          sync.Mutex
+	vars        *vars
+	release     func()
+	strip       func(uri string)
+	byApp       map[string][]chatEntry
+	list        []chatEntry
+	browseTill  time.Time
+	covered     bool
+	pick        int
+	knobDown    [2]uint64
+	browseID    uint64
+	opener      func(url string) error
+	slideGen    int
+	sliding     bool
+	msg         int
+	scrollTo    float64
+	scrollAt    float64
+	kick        chan struct{}
+	presses     [2]chatPress
+	hidden      map[string]time.Time
+	photo       int
+	photos      *photos
+	blocked     func() bool
+	push        int
+	pushTo      float64
+	pushAt      float64
+	pushGen     int
 }
 
 func newChats(v *vars, release func(), strip func(string)) *chats {
@@ -197,38 +249,43 @@ func (c *chats) stripLocked() string {
 }
 
 // down arms the hold: 400 ms held while browsing marks the picked chat read and eats the release.
-func (c *chats) down() error {
+func (c *chats) down() error { return c.pressDown(0) }
+
+func (c *chats) up() error { return c.pressUp(0) }
+
+func (c *chats) pressDown(control int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.holdGen++
-	c.held = false
-	c.holding = c.browsing()
-	if c.holding {
-		gen := c.holdGen
-		time.AfterFunc(chatsHoldFor, func() { c.holdRead(gen) })
+	press := &c.presses[control]
+	*press = chatPress{generation: press.generation + 1, down: true}
+	if c.browsing() {
+		press.browseID = c.browseID + 1
+		gen := press.generation
+		time.AfterFunc(chatsHoldFor, func() { c.holdRead(control, gen) })
 	}
 	return nil
 }
 
-func (c *chats) up() error {
+func (c *chats) pressUp(control int) error {
 	c.mu.Lock()
-	held := c.held
-	c.holdGen++
-	c.holding, c.held = false, false
-	c.mu.Unlock()
-	if held {
+	press := &c.presses[control]
+	down, held, owner := press.down, press.held, press.browseID
+	press.down = false
+	if !down || held || owner != 0 && (owner != c.browseID+1 || !c.browsing()) {
+		c.mu.Unlock()
 		return nil
 	}
-	return c.press()
+	return c.pressLocked()
 }
 
-func (c *chats) holdRead(gen int) {
+func (c *chats) holdRead(control, gen int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if gen != c.holdGen || !c.holding || !c.browsing() {
+	press := &c.presses[control]
+	if gen != press.generation || !press.down || press.browseID != c.browseID+1 || !c.browsing() {
 		return
 	}
-	c.held = true
+	press.held = true
 	c.markReadLocked()
 }
 
@@ -382,45 +439,66 @@ func (c *chats) closePhoto() error {
 
 func (c *chats) press() error {
 	c.mu.Lock()
+	return c.pressLocked()
+}
+
+func (c *chats) pressLocked() error {
 	if c.browsing() {
-		i := c.pick
+		e, ok := c.takeChatLocked()
 		c.mu.Unlock()
-		return c.act(i)
+		if !ok {
+			return nil
+		}
+		return c.openChat(e)
 	}
 	if len(c.list) == 0 {
 		c.mu.Unlock()
 		return nil
 	}
-	c.pick, c.browseTill = 0, time.Now().Add(chatsBrowseFor)
-	c.resetMsgLocked()
 	go c.release()
-	c.publishLocked()
-	c.mu.Unlock()
+	c.startBrowseLocked()
 	return nil
 }
 
 // knobTurn: a turn outside browse starts it on the first chat.
 func (c *chats) knobTurn(direction int) error {
-	if c.step(direction) {
-		return nil
-	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.list) == 0 {
+	if c.browsing() {
+		c.browseTill = time.Now().Add(chatsBrowseFor)
+		c.stepLocked(direction, false, false)
+		c.mu.Unlock()
 		return nil
 	}
-	c.pick, c.browseTill = 0, time.Now().Add(chatsBrowseFor)
-	c.resetMsgLocked()
-	c.publishLocked()
+	if len(c.list) == 0 {
+		c.mu.Unlock()
+		return nil
+	}
+	c.startBrowseLocked()
 	return nil
 }
 
-// turn scrolls the shown message (крутилка справа, ряд 3) while browsing.
+func (c *chats) startBrowseLocked() {
+	c.browseID++
+	c.pick, c.browseTill = 0, time.Now().Add(chatsBrowseFor)
+	c.resetMsgLocked()
+	c.publishLocked()
+	c.mu.Unlock()
+	if c.claimStrips != nil {
+		c.claimStrips()
+	}
+}
+
 func (c *chats) close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.browseTill = time.Time{}
+	c.endBrowseLocked()
 	c.publishLocked()
+}
+
+func (c *chats) endBrowseLocked() {
+	c.browseTill = time.Time{}
+	c.slideGen++
+	c.sliding = false
 }
 
 func (c *chats) capturing() bool {
@@ -429,6 +507,7 @@ func (c *chats) capturing() bool {
 	return c.browsing()
 }
 
+// turn scrolls the shown message (крутилка слева, ряд 1) while browsing.
 func (c *chats) turn(direction int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -462,7 +541,7 @@ func (c *chats) turn(direction int) bool {
 	return true
 }
 
-// msgTurn walks the unread messages of the picked chat (крутилка справа, ряд 2) while browsing.
+// msgTurn walks the unread messages of the picked chat (крутилка слева, ряд 2) while browsing.
 func (c *chats) msgTurn(direction int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -558,33 +637,42 @@ func (c *chats) slide(gen int, from, to chatEntry, direction int) {
 	}
 }
 
-func (c *chats) knob(down bool) (bool, error) {
+func (c *chats) knob(row int, down bool) (bool, error) {
 	c.mu.Lock()
 	if down {
-		c.knobDown = c.browsing()
+		active := c.browsing()
+		c.knobDown[row] = 0
+		if active {
+			c.knobDown[row] = c.browseID + 1
+		}
 		c.mu.Unlock()
-		return c.knobDown, nil
+		return active, nil
 	}
-	if !c.knobDown {
+	owner := c.knobDown[row]
+	c.knobDown[row] = 0
+	if owner == 0 || owner != c.browseID+1 || !c.browsing() {
 		c.mu.Unlock()
-		return false, nil
+		return owner != 0, nil
 	}
-	c.knobDown = false
-	i := c.pick
+	e, ok := c.takeChatLocked()
 	c.mu.Unlock()
-	return true, c.act(i)
+	if !ok {
+		return true, nil
+	}
+	return true, c.openChat(e)
 }
 
-func (c *chats) act(i int) error {
-	c.mu.Lock()
-	if i < 0 || i >= len(c.list) {
-		c.mu.Unlock()
-		return nil
+func (c *chats) takeChatLocked() (chatEntry, bool) {
+	if c.pick >= len(c.list) {
+		return chatEntry{}, false
 	}
-	e := c.list[i]
-	c.browseTill = time.Time{}
+	e := c.list[c.pick]
+	c.endBrowseLocked()
 	c.publishLocked()
-	c.mu.Unlock()
+	return e, true
+}
+
+func (c *chats) openChat(e chatEntry) error {
 	if e.open == "" {
 		return fmt.Errorf("chats: %s %s has no url to open", e.app, e.id)
 	}
@@ -723,7 +811,7 @@ func chatsTileImage(list []chatEntry, more bool, now time.Time) string {
 			layers = append(layers, layer(e, append(append([]chatsDisc{d}, chatsSender(e, x, y, cell, cell*0.2)...), bd...), append(t, bt...)))
 		}
 	}
-	return chatsLayersPNG(88, 88, layers)
+	return chatsLayersImage(88, 88, layers)
 }
 
 func chatsCard(e chatEntry, dx float64, now time.Time) ([]chatsDisc, []calText) {
@@ -737,14 +825,14 @@ func chatsPickImage(list []chatEntry, pick, msg int, now time.Time) string {
 		return chatsNoneImage()
 	}
 	d, t := chatsCard(chatsView(list[pick], msg), 0, now)
-	return chatsPNG(88, 88, d, t)
+	return chatsLayersImage(88, 88, []chatsLayer{{d, t, 1}})
 }
 
 func chatsSlideImage(from, to chatEntry, step float64, direction int, now time.Time) string {
 	shift := 88 * float64(direction)
 	d1, t1 := chatsCard(from, -shift*step, now)
 	d2, t2 := chatsCard(to, shift*(1-step), now)
-	return chatsPNG(88, 88, append(d1, d2...), append(t1, t2...))
+	return chatsLayersImage(88, 88, []chatsLayer{{append(d1, d2...), append(t1, t2...), 1}})
 }
 
 func chatsNoneImage() string {
@@ -762,15 +850,23 @@ func chatsTextStrip(text string, offset, bar float64) string {
 		text = "·"
 	}
 	lines := chatsTextLines(text, w-8, chatsTextSize)
-	uri, err := chatsStripPNG(w, h, calText{text: text, x: 4, y: 1 - offset, w: w - 8, h: max(float64(lines)*chatsLineH, chatsTextView), size: chatsTextSize, rgb: whiteRGB}, bar)
-	if err != nil {
-		log.Print(err)
-	}
-	return uri
+	return chatsMessageImage(w, h, calText{text: text, x: 4, y: 1 - offset, w: w - 8, h: max(float64(lines)*chatsLineH, chatsTextView), size: chatsTextSize, rgb: whiteRGB}, chatsEndBar(w, h, bar))
 }
 
 // chatsScrollEnd is the last scroll offset of a message's text on the strip.
 func chatsScrollEnd(text string) float64 {
 	lines := chatsTextLines(chatsLine(text), stripDrawH-8, chatsTextSize)
 	return max(float64(lines)*chatsLineH-chatsTextView, 0)
+}
+
+type chatsBar struct {
+	x, y, w, h float64
+}
+
+func chatsEndBar(w, h, progress float64) chatsBar {
+	width := (w - 8) * min(math.Abs(progress), 1)
+	if progress < 0 {
+		return chatsBar{w - 4 - width, 0, width, chatsBarH}
+	}
+	return chatsBar{4, h - chatsBarH, width, chatsBarH}
 }

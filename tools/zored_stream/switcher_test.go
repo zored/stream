@@ -20,6 +20,8 @@ type switchFixture struct {
 	windows map[int][]string
 }
 
+const switchTestTargetBase = 100
+
 func newSwitchFixture(t *testing.T) *switchFixture {
 	postVar = func(string, string) error { return nil }
 	f := &switchFixture{t: t, v: &vars{sent: map[string]string{}}, windows: map[int][]string{1: {"x"}, 2: {"a", "b", ""}}}
@@ -27,15 +29,20 @@ func newSwitchFixture(t *testing.T) *switchFixture {
 	f.w = w
 	w.orient = func() (int, error) { return 0, nil }
 	w.list = func() ([]switchApp, error) { return []switchApp{{1, "one"}, {2, "two"}, {3, "three"}}, nil }
-	w.windows = func(pid int) ([]string, error) {
+	w.windows = func(pid int) ([]switchWindow, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return slices.Clone(f.windows[pid]), nil
+		entries := make([]switchWindow, len(f.windows[pid]))
+		for i, title := range f.windows[pid] {
+			entries[i] = switchWindow{title: title, target: switchTestTargetBase + i}
+		}
+		return entries, nil
 	}
 	w.raise = func(pid, window int) error { f.log("raise %d %d", pid, window); return nil }
 	w.closeWin = func(pid, window int) error {
 		f.mu.Lock()
-		f.windows[pid] = slices.Delete(f.windows[pid], window, window+1)
+		i := window - switchTestTargetBase
+		f.windows[pid] = slices.Delete(f.windows[pid], i, i+1)
 		f.mu.Unlock()
 		f.log("close %d %d", pid, window)
 		return nil
@@ -118,14 +125,14 @@ func TestSwitcherScrollRaisesNothing(t *testing.T) {
 	f.w.start(emojiRight, 100)
 	f.w.end(emojiRight)
 	f.settle()
-	f.want("raise 2 1")
+	f.want("raise 2 101")
 	if !f.w.isOpen() {
 		t.Error("a strip tap keeps the switcher open")
 	}
 	f.w.press(emojiLeft)
 	f.w.release(emojiLeft)
 	f.settle()
-	f.want("raise 2 1", "raise 2 1")
+	f.want("raise 2 101", "raise 2 101")
 	if f.w.isOpen() || f.v.sent["emoji_on"] != "0" {
 		t.Error("a knob click must close the switcher")
 	}
@@ -140,13 +147,13 @@ func TestSwitcherHold(t *testing.T) {
 	f.w.tileDown()
 	time.Sleep(switchHoldClose + 100*time.Millisecond)
 	f.settle()
-	f.want("close 2 0")
+	f.want("close 2 100")
 	if got := f.v.sent["emoji_r"]; got != "[b two] 0" {
 		t.Errorf("right strip %q, want the windows left after the close", got)
 	}
 	time.Sleep(switchHoldQuit)
 	f.settle()
-	f.want("close 2 0", "quit 2")
+	f.want("close 2 100", "quit 2")
 	f.w.tileUp()
 	f.settle()
 	if !f.w.isOpen() {
@@ -161,7 +168,7 @@ func TestSwitcherHold(t *testing.T) {
 	f.w.tileDown()
 	f.w.tileUp()
 	f.settle()
-	f.want("close 2 0", "quit 2", "raise 3 -1")
+	f.want("close 2 100", "quit 2", "raise 3 -1")
 	if f.w.isOpen() {
 		t.Error("a tile tap must close the switcher")
 	}

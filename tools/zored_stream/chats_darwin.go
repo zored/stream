@@ -9,30 +9,12 @@ import "C"
 import (
 	"cmp"
 	"log"
-	"math"
 	"unsafe"
 )
 
 const chatsScale = 2
 
-type chatsDisc struct {
-	avatar    []byte
-	cx, cy, r float64
-	rgb       uint32
-	square    bool
-}
-
-type chatsLayer struct {
-	discs []chatsDisc
-	texts []calText
-	alpha float64
-}
-
-func chatsPNG(w, h float64, discs []chatsDisc, texts []calText) string {
-	return chatsLayersPNG(w, h, []chatsLayer{{discs, texts, 1}})
-}
-
-func chatsLayersPNG(w, h float64, layers []chatsLayer) string {
+func chatsLayersImage(w, h float64, layers []chatsLayer) string {
 	c := C.cal_canvas_new(C.double(w), C.double(h), chatsScale, 0)
 	C.cal_canvas_fill(c, 0)
 	for _, l := range layers {
@@ -72,19 +54,18 @@ func chatsTextLines(text string, w, size float64) int {
 	return int(C.cal_text_lines(s, C.double(w), C.double(size)))
 }
 
-// chatsStripPNG draws the message text with the push bar: bar > 0 grows along the bottom edge left to right, bar < 0 along the top edge right to left.
-func chatsStripPNG(w, h float64, t calText, bar float64) (string, error) {
+func chatsMessageImage(w, h float64, t calText, bar chatsBar) string {
 	c := C.cal_canvas_new(C.double(w), C.double(h), 4, 1)
 	s, tail := C.CString(t.text), C.CString(t.tail)
 	C.cal_canvas_text(c, s, tail, C.double(t.x), C.double(t.y), C.double(t.w), C.double(t.h), C.double(t.size), C.uint(t.rgb), C.uint(t.tailRGB), cBool(t.center))
 	C.free(unsafe.Pointer(s))
 	C.free(unsafe.Pointer(tail))
-	if bw := (w - 8) * min(math.Abs(bar), 1); bw > 0 {
-		y, x := h-chatsBarH, 4.0
-		if bar < 0 {
-			y, x = 0, w-4-bw
-		}
-		C.cal_canvas_rect(c, C.double(x), C.double(y), C.double(bw), chatsBarH, whiteRGB)
+	if bar.w > 0 {
+		C.cal_canvas_rect(c, C.double(bar.x), C.double(bar.y), C.double(bar.w), C.double(bar.h), whiteRGB)
 	}
-	return canvasPNG(c)
+	uri, err := canvasPNG(c)
+	if err != nil {
+		log.Print(err)
+	}
+	return uri
 }

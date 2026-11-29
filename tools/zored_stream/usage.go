@@ -1,12 +1,10 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"log"
 	"math"
 	"net"
@@ -20,8 +18,6 @@ import (
 )
 
 const (
-	usageURL           = "https://api.anthropic.com/api/oauth/usage"
-	usageKeychain      = "Claude Code-credentials"
 	usageMinRefresh    = time.Minute
 	usageMaxBackoff    = time.Hour
 	usageTick          = time.Minute
@@ -30,10 +26,6 @@ const (
 	usageMinRetry      = time.Minute
 	workdays           = 5
 	day                = 24 * time.Hour
-	stripHz            = 60
-	stripEasing        = 0.293
-	stripDrawW         = 48
-	stripDrawH         = 258
 	stripSessionW      = 32
 	tilePx             = 90
 	stripAllowed       = "#1C1C1E"
@@ -42,6 +34,7 @@ const (
 )
 
 var (
+	errKeychain   = errors.New("keychain")
 	aiStateColors = map[string]string{"ok": "#fff", "pending": gray, "preview": gray, "idle": "#fff", "other": amber, "error": red}
 	aiEffortDots  = []string{"low", "medium", "high", "extra", "max"}
 	levelColors   = map[string]string{"low": "#fff", "normal": "#fff", "high": "#FFD94D", "critical": "#FF6666", "over": "#B3261E"}
@@ -94,6 +87,7 @@ type usage struct {
 	note         stripNote
 	noteTill     time.Time
 	covered      string
+	coverOwner   string
 	frame        stripFrame
 	context      *chatContext
 }
@@ -188,9 +182,13 @@ func (u *usage) say(note stripNote, d time.Duration) {
 	u.publish()
 }
 
-func (u *usage) cover(uri string) {
+func (u *usage) cover(owner, uri string) {
 	u.mu.Lock()
-	u.covered = uri
+	if uri == "" && u.coverOwner != owner {
+		u.mu.Unlock()
+		return
+	}
+	u.coverOwner, u.covered = owner, uri
 	u.mu.Unlock()
 	u.draw()
 }
@@ -206,16 +204,8 @@ func (u *usage) draw() {
 	u.vars.set("ai_strip_svg", aiStripSVG(f))
 }
 
-func ease(shown *float64, target, snap float64) bool {
-	*shown += (target - *shown) * stripEasing
-	if math.Abs(target-*shown) < snap {
-		*shown = target
-	}
-	return *shown != target
-}
-
 func (u *usage) fetch() {
-	raw, limits, retryAfter, err := u.get()
+	raw, limits, retryAfter, observed, err := u.get()
 	now := time.Now()
 	u.mu.Lock()
 	if err != nil {
@@ -228,7 +218,7 @@ func (u *usage) fetch() {
 		log.Printf("usage: %v, next try at %s", err, u.snap.NextAt.Format(time.TimeOnly))
 	} else {
 		u.failures = 0
-		u.snap = usageSnapshot{Limits: raw, FetchedAt: &now, NextAt: now.Add(u.every)}
+		u.snap = usageSnapshot{Limits: raw, FetchedAt: &observed, NextAt: now.Add(u.every)}
 		u.limits = limits
 	}
 	u.mu.Unlock()
@@ -250,54 +240,6 @@ func offline(err error) bool {
 	var op *net.OpError
 	var ne net.Error
 	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect") || errors.As(err, &ne) && ne.Timeout()
-}
-
-func (u *usage) get() ([]json.RawMessage, []limit, time.Duration, error) {
-	u.mu.Lock()
-	force := u.forceRefresh
-	u.mu.Unlock()
-	token, err := u.claudeToken(force)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	req, err := http.NewRequest(http.MethodGet, usageURL, nil)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
-	resp, err := u.http.Do(req)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	u.mu.Lock()
-	u.forceRefresh = resp.StatusCode == http.StatusUnauthorized
-	u.mu.Unlock()
-	if resp.StatusCode != http.StatusOK {
-		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return nil, nil, time.Duration(retry) * time.Second, fmt.Errorf("%s: %.120s", resp.Status, body)
-	}
-	var data struct {
-		Limits []json.RawMessage `json:"limits"`
-	}
-	if err := json.Unmarshal(body, &data); err != nil {
-		return nil, nil, 0, err
-	}
-	if len(data.Limits) == 0 {
-		return nil, nil, 0, fmt.Errorf("no limits in %.120s", body)
-	}
-	limits := make([]limit, len(data.Limits))
-	for i, r := range data.Limits {
-		if err := json.Unmarshal(r, &limits[i]); err != nil {
-			return nil, nil, 0, fmt.Errorf("limit %s: %w", r, err)
-		}
-	}
-	return data.Limits, limits, 0, nil
 }
 
 func (u *usage) serveJSON(w http.ResponseWriter, _ *http.Request) {
@@ -578,8 +520,4 @@ func labelMarkup(l stripLabel, note stripNote, ink string) string {
 		fmt.Fprintf(&b, `<circle cx="%d" cy="%d" r="%d" fill="%s"/>`, anchor+2*gap+r+i*(2*r+gap), svgHeight/2, r, dotColor)
 	}
 	return b.String()
-}
-
-func dataURI(svg string) string {
-	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
 }

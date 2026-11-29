@@ -224,7 +224,21 @@ func (y *ymusic) press(like bool) error {
 
 func (y *ymusic) pressAndPoll(like bool) func() error {
 	return func() error {
-		if err := y.press(like); err != nil {
+		var pending *pendingLike
+		if like {
+			t := y.np.snapshot()
+			pending = y.np.beginLike(t)
+			if pending == nil {
+				return errors.New("no current Yandex Music track or previous Like press is pending")
+			}
+			if !t.sameTrack(y.np.snapshot()) {
+				y.np.finishLike(pending, false)
+				return errors.New("current media track changed")
+			}
+		}
+		err := y.press(like)
+		y.np.finishLike(pending, err == nil)
+		if err != nil {
 			return err
 		}
 		y.poll()

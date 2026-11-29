@@ -203,3 +203,193 @@ func vpnDisconnectAll() error {
 func vpnConnect(name string) error {
 	return vpnRun("on run argv\n\ttell application \"Viscosity\" to connect (item 1 of argv)\nend run", name)
 }
+
+func (w *wifi) poll() {
+	on, err := wifiPower()
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	var link wifiLink
+	if on {
+		if link, err = wifiCurrent(); err != nil {
+			log.Print(err)
+		}
+	}
+	tunnel, err := vpnTunnel()
+	if err != nil {
+		log.Print(err)
+	}
+	w.mu.Lock()
+	stale := tunnel != w.tunnel || w.vpn == "busy" || time.Since(w.vpnAt) >= vpnRereadEvery
+	w.mu.Unlock()
+	vpn := ""
+	if stale {
+		if vpn, err = vpnStatus(); err != nil {
+			log.Print(err)
+		}
+	}
+	w.mu.Lock()
+	if stale {
+		w.vpn, w.tunnel, w.vpnAt = vpn, tunnel, time.Now()
+	}
+	changed := link.ssid != w.ssid
+	w.on, w.ssid, w.phone = on, link.ssid, link.phone()
+	switch {
+	case !on || link.ssid != "":
+		w.lostAt = time.Time{}
+	case w.lostAt.IsZero():
+		w.lostAt = time.Now()
+	}
+	lost := w.recoverDueLocked()
+	w.recovering = w.recovering || lost
+	if link.ssid != "" && link.ssid == w.joining {
+		w.joining = ""
+	}
+	w.publishLocked()
+	w.mu.Unlock()
+	if changed {
+		go w.probe()
+	}
+	if lost {
+		go w.recover()
+	}
+}
+
+func (w *wifi) probe() bool {
+	online := wifiOnline()
+	w.mu.Lock()
+	w.online = online
+	restore, ssid := false, w.ssid
+	if online {
+		if w.ssid != "" && w.ssid != w.fallback {
+			w.last = w.ssid
+		}
+		if w.vpnOwed {
+			w.vpnOwed, restore = false, true
+		}
+	}
+	w.publishLocked()
+	w.mu.Unlock()
+	if restore {
+		go w.restoreVPN(ssid)
+	}
+	return online
+}
+
+func (w *wifi) recover() {
+	defer func() {
+		w.mu.Lock()
+		w.recovering, w.recoverAt, w.joining = false, time.Now().Add(wifiRecoverWait), ""
+		w.publishLocked()
+		w.mu.Unlock()
+	}()
+	w.mu.Lock()
+	targets := recoverTargets(w.last, w.fallback, w.ssid)
+	w.mu.Unlock()
+	log.Printf("wi-fi recover: no network for %v, trying %q", wifiLostFor, targets)
+	if w.vpnName != "" {
+		if err := vpnDisconnectAll(); err != nil {
+			log.Print(err)
+			return
+		}
+		w.mu.Lock()
+		w.vpnOwed = true
+		w.mu.Unlock()
+	}
+	for _, ssid := range targets {
+		w.mu.Lock()
+		w.joining, w.joinTill = ssid, time.Now().Add(wifiJoinFor+wifiJoinFor)
+		w.publishLocked()
+		w.mu.Unlock()
+		if err := wifiJoin(ssid); err != nil {
+			log.Printf("wi-fi recover: %v", err)
+			continue
+		}
+		if w.waitOnline(ssid) {
+			log.Printf("wi-fi recover: online through %q", ssid)
+			return
+		}
+		log.Printf("wi-fi recover: %q has no internet", ssid)
+	}
+	w.fail()
+}
+
+func (w *wifi) waitOnline(ssid string) bool {
+	for deadline := time.Now().Add(wifiJoinFor); time.Now().Before(deadline); {
+		time.Sleep(time.Second)
+		if l, err := wifiCurrent(); err != nil || l.ssid != ssid || !l.router.IsValid() {
+			continue
+		}
+		w.poll()
+		if w.probe() {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *wifi) scan() {
+	list, err := wifiList(false)
+	if err == nil {
+		w.setList(list)
+		if list, err = wifiList(true); err == nil {
+			w.refreshList(list)
+			return
+		}
+		log.Print(err)
+		return
+	}
+	log.Print(err)
+	w.mu.Lock()
+	w.loading = false
+	if w.picking() {
+		w.showLocked()
+	}
+	w.mu.Unlock()
+	w.fail()
+}
+
+func (w *wifi) switchNetwork(ssid string) error {
+	if w.vpnName != "" {
+		if err := vpnDisconnectAll(); err != nil {
+			return err
+		}
+		w.mu.Lock()
+		w.vpnOwed = false
+		w.mu.Unlock()
+		defer func() { go w.restoreVPN(ssid) }()
+	}
+	return wifiJoin(ssid)
+}
+
+func (w *wifi) restoreVPN(ssid string) {
+	deadline := time.Now().Add(wifiJoinFor)
+	for {
+		l, err := wifiCurrent()
+		if err == nil && l.ssid == ssid && l.router.IsValid() {
+			break
+		}
+		if time.Now().After(deadline) {
+			log.Printf("viscosity: %q has no link after %v, connecting anyway", ssid, wifiJoinFor)
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	time.Sleep(vpnAfter)
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := vpnConnect(w.vpnName); err != nil {
+			log.Print(err)
+		}
+		for range 20 {
+			time.Sleep(time.Second)
+			vpns, err := vpnConnections()
+			if err == nil && vpns[w.vpnName] == "Connected" {
+				w.poll()
+				return
+			}
+		}
+		log.Printf("viscosity: %s not connected after attempt %d", w.vpnName, attempt)
+	}
+	w.poll()
+}

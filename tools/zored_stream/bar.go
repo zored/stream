@@ -13,7 +13,19 @@ const (
 	easing      = 0.163
 	fadeIn      = 0.368
 	fadeOut     = 0.134
+	stripHz     = 60
+	stripEasing = 0.293
+	stripDrawW  = 48
+	stripDrawH  = 258
 )
+
+func ease(shown *float64, target, snap float64) bool {
+	*shown += (target - *shown) * stripEasing
+	if math.Abs(target-*shown) < snap {
+		*shown = target
+	}
+	return *shown != target
+}
 
 type bar struct {
 	mu           sync.Mutex

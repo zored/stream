@@ -79,12 +79,16 @@ static int orca_cancel_menu(AXUIElementRef item) {
 import "C"
 
 import (
+	"bytes"
 	"cmp"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -335,4 +339,32 @@ func orcaStripPNG(w, h, bar float64, texts ...calText) (string, error) {
 		C.cal_canvas_rect(c, C.double(x), C.double(y), C.double(bw), chatsBarH, whiteRGB)
 	}
 	return canvasPNG(c)
+}
+
+const (
+	orcaCLI     = "/Applications/Orca.app/Contents/Resources/bin/orca"
+	orcaProfile = "Library/Application Support/orca-dev-copy"
+	orcaTimeout = 10 * time.Second
+)
+
+func orcaRun(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), orcaTimeout)
+	defer cancel()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("orca: home dir: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, orcaCLI, args...)
+	cmd.Env = append(os.Environ(), "ORCA_USER_DATA_PATH="+filepath.Join(home, orcaProfile))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("orca %s: %w %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+func configureOrca(o *orca) {
+	o.run, o.press, o.markRead, o.closeTab, o.front = orcaRun, orcaPressRow, orcaMarkRead, orcaCloseTab, orcaFront
 }
