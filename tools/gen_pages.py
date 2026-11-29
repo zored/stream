@@ -561,6 +561,14 @@ def blank():
     return button([canvas(), box("box0", 0x000000)])
 
 
+def add_windows_paging(page):
+    for column, definition in (("5", "dec_page"), ("7", "inc_page")):
+        control = page["controls"]["3"][column]
+        control["steps"]["0"]["action_sets"]["up"].append(action(definition, {"surfaceId": "self"}))
+        if page["name"] == "MEDIA":
+            control["style"]["layers"][1]["color"] = v(0x202020)
+
+
 def export(name, grid):
     controls = {}
     for r in range(4):
@@ -611,7 +619,10 @@ out = sys.argv[1]
 for build in (test_page, media_page):
     rng.seed(build.__name__)
     name, grid = build()
-    write(os.path.join(out, f"{name.lower()}-page.companionconfig"), export(name, grid))
+    data = export(name, grid)
+    if WINDOWS:
+        add_windows_paging(data["page"])
+    write(os.path.join(out, f"{name.lower()}-page.companionconfig"), data)
     if build is media_page:
         with open(os.path.join(out, "hold-controls.txt"), "w") as f:
             f.write(",".join(hold_controls(grid)) + "\n")

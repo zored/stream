@@ -29,7 +29,7 @@ Verified on Companion 5.1.1, Loupedeck surface module 1.1.1, RSC firmware 0.2.14
 - Knobs have no display; rotation fires only on a button with `options.rotaryActions: true`.
 - RGB button LED colour = the button's background colour (black = off).
 - Empty cells are rendered as placeholders: fill every cell with a black button.
-- Page navigation buttons don't wrap past the last page.
+- Companion 5.1.1 wraps page navigation in both directions. The Windows MEDIA and TEST pages bind this to buttons 6 (previous) and 8 (next).
 
 ## Button format (export version 12)
 

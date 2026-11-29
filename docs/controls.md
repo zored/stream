@@ -316,6 +316,7 @@ From the plan in [windows.md](windows.md); nothing runs on Windows yet.
 | Orca tile | Codex sessions *(assumed: Orca on Windows not checked)* |
 | right strip, крутилка справа, ряд 2 | Codex limits; model switch later (the knob is still on the windows page, its daemon module isn't) |
 | choice mode | off (no Claude Desktop) |
+| buttons 6 and 8 | previous and next controller page, on MEDIA and TEST. Both directions wrap. TEST still logs both buttons. |
 
 
 ## On screen

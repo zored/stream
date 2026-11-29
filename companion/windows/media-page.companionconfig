@@ -5668,7 +5668,7 @@
          "isExpression": false
         },
         "color": {
-         "value": 0,
+         "value": 2105376,
          "isExpression": false
         },
         "cornerRadius": {
@@ -5695,7 +5695,21 @@
       "0": {
        "action_sets": {
         "down": [],
-        "up": []
+        "up": [
+         {
+          "type": "action",
+          "id": "mw6Aoeumb4cqbejYVNQd0",
+          "connectionId": "internal",
+          "definitionId": "dec_page",
+          "options": {
+           "surfaceId": {
+            "value": "self",
+            "isExpression": false
+           }
+          },
+          "upgradeIndex": null
+         }
+        ]
        },
        "options": {
         "runWhileHeld": []
@@ -5864,7 +5878,7 @@
          "isExpression": false
         },
         "color": {
-         "value": 0,
+         "value": 2105376,
          "isExpression": false
         },
         "cornerRadius": {
@@ -5891,7 +5905,21 @@
       "0": {
        "action_sets": {
         "down": [],
-        "up": []
+        "up": [
+         {
+          "type": "action",
+          "id": "4bjSxODAm1Fnx1nEN90-6",
+          "connectionId": "internal",
+          "definitionId": "inc_page",
+          "options": {
+           "surfaceId": {
+            "value": "self",
+            "isExpression": false
+           }
+          },
+          "upgradeIndex": null
+         }
+        ]
        },
        "options": {
         "runWhileHeld": []

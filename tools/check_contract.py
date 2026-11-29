@@ -50,6 +50,15 @@ def check(directory, windows, go, served):
             if used not in variables:
                 fail(f"{name}: $(custom:{used}) is not in custom-variables.json")
         media = data["page"]["name"] == "MEDIA"
+        if windows and data["page"]["name"] in ("MEDIA", "TEST"):
+            for column, definition in (("5", "dec_page"), ("7", "inc_page")):
+                control = data["page"]["controls"]["3"][column]
+                up = control["steps"]["0"]["action_sets"]["up"]
+                expected = [definition] if media else ["custom_log", definition]
+                actual = [action["definitionId"] for action in up]
+                target = up[-1]["options"].get("surfaceId") if up else None
+                if actual != expected or target != {"value": "self", "isExpression": False}:
+                    fail(f"{name} 3/{column}: expected {expected} on the active surface")
         for r, row in data["page"]["controls"].items():
             for c, control in row.items():
                 for key, a in actions(control):

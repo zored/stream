@@ -6422,6 +6422,19 @@
            }
           },
           "upgradeIndex": null
+         },
+         {
+          "type": "action",
+          "id": "EcTDkeorIOG03jG-i8mVB",
+          "connectionId": "internal",
+          "definitionId": "dec_page",
+          "options": {
+           "surfaceId": {
+            "value": "self",
+            "isExpression": false
+           }
+          },
+          "upgradeIndex": null
          }
         ]
        },
@@ -6834,6 +6847,19 @@
           "options": {
            "message": {
             "value": "TEST button-8 up",
+            "isExpression": false
+           }
+          },
+          "upgradeIndex": null
+         },
+         {
+          "type": "action",
+          "id": "R8Er1-X-uZSlD-dzVnHew",
+          "connectionId": "internal",
+          "definitionId": "inc_page",
+          "options": {
+           "surfaceId": {
+            "value": "self",
             "isExpression": false
            }
           },
