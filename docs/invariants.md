@@ -109,7 +109,7 @@ Not covered by tests; run them after touching the area.
 - Dictation: all four gestures; music paused and resumed with Yandex Music (F8, F9)
 - Strips, haptics, LED colours, the 6 % inset: only on the device, ask the user (D1–D3)
 - Idle CPU after a minute with nothing moving (P2)
-- Screen panel: hidden and disconnected while the controller is plugged. With it unplugged, verify that the panel stays hidden until the cursor rests in the primary display’s top-left corner for 0.5 s and hides immediately on leave; see [screen.md](screen.md).
+- Screen panel: hidden and disconnected while the controller is plugged. With it unplugged, verify that a 0.5 s dwell in the primary display’s top-left corner opens the panel, moving away leaves it open, and a strip double-click closes it; see [screen.md](screen.md).
 - Keep-awake hold → sleep: never verified, ask first (F16, S4)
 - Wi-fi: hold = power, pick + join through CoreWiFi (Control Center as the fallback), Viscosity reconnect after the join (F21)
 - Headphones: toggle both ways, auto-route when Logi / the USB camera appear

@@ -40,7 +40,8 @@ Companion ──Satellite TCP :16622── screen app ── NSPanel at the top 
 | drag / wheel along the left strip | `POST :47113/volume/drag?dy=` (device px) |
 | drag along the right strip | `POST :47117/ai/slide?y=` (device px, absolute) |
 | strip press / release | `POST :47128/emoji/start\|end?s=l\|r&y=` |
-| cursor in the top-left corner (within 2 pt of both edges) for 0.5 s | show the panel until the cursor leaves the corner |
+| cursor in the top-left corner (within 2 pt of both edges) for 0.5 s | show the panel |
+| double-click either long strip | hide the panel |
 
 A release goes to the control pressed on mouse down, even outside the panel. A tile swipe waits for the daemon reply:
 any status except `404` releases the tile immediately; `404` keeps the normal release on mouse up. A mouse up during the request
@@ -87,7 +88,7 @@ and exits with status 1; launchd restarts it. An intentional disconnect sends `R
 ## When it shows
 
 - Plugging in the USB controller (VID `0x1532`, PID `0x0D06`) hides the panel and disconnects Satellite. Unplugging reconnects Satellite and enables the hot corner.
-- The panel stays hidden for the full 0.5 s dwell. Leaving the corner cancels a pending reveal or hides a visible panel immediately.
+- The panel stays hidden for the full 0.5 s dwell. Leaving the corner cancels a pending reveal. Once visible, the panel stays open until you double-click a strip.
 - Mouse movement drives the hot corner without polling. A one-shot work item checks the cursor again before showing the panel. A display link runs only during the reveal and hover animations.
 
 ## Install and verify
@@ -103,7 +104,7 @@ the LaunchAgent plist passes `plutil -lint`. The plugged-device probe received a
 
 - Confirm the common group in Companion → Surfaces.
 - Unplug the controller. Hold the cursor on the top edge away from the left corner: nothing appears. Move through the corner in less than 0.5 s: nothing appears.
-- Rest the cursor in the primary display’s top-left corner for 0.5 s. The panel appears and stays visible until the cursor moves away. Move back: the full dwell is required again.
+- Rest the cursor in the primary display’s top-left corner for 0.5 s. Move away and check that the panel stays visible. Double-click a strip: the panel closes and the hot corner can open it again.
 - Change the primary display or disconnect it: the hot corner moves with the panel.
 - Restart Companion: the app exits, launchd restarts it, then reconnects.
 - CPU sampling of the installed app (`top`, seven samples at 10 s) observed 0.0–3.9 % with live Companion frames. Cursor inactivity was not controlled, so the idle target remains unverified.
@@ -117,7 +118,7 @@ the LaunchAgent plist passes `plutil -lint`. The plugged-device probe received a
 
 Shutdown regression: `python3 tools/screen/check_shutdown.py` builds a temporary app against an isolated TCP server, delays REMOVE-DEVICE and checks it arrives before EOF with exit 0. Verified RED→GREEN. Termination first cancels the AppKit request, drains disconnect asynchronously, then requests termination again; `terminateLater` stalled this command-line AppKit runloop in the regression.
 
-Panel regression: `python3 tools/screen/check_panel.py` runs the AppKit panel with a cursor fixture. It checks the startup state, hover and focus reset, and verifies that leaving and re-entering the corner starts a new dwell. Leaving after the reveal must hide the panel immediately.
+Panel regression: `python3 tools/screen/check_panel.py` runs the AppKit panel with a cursor fixture. It checks startup, hover, focus reset, and dwell cancellation. The panel must stay visible on leave, close on a strip double-click, and reopen after another dwell.
 
 Verified after the animation update: full `make test`, AppKit panel regression (including unsupported clicks during collapse), shutdown regression, signed release build and LaunchAgent restart. Visual quality of glass/refraction is still unverified; native screenshot attempts timed out. P2 permits a display link only while the panel is transitioning; the runtime check confirms it stops after hover, focus reset and visibility animations.
 

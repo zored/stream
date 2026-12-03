@@ -51,7 +51,20 @@ extension ScreenApp {
         require(app.panel.window.isVisible && app.panel.slide == 0, "sustained corner hold must fully reveal")
         cornerCursor = topEdge
         app.cursorMoved()
-        require(!app.panel.window.isVisible && !app.panel.isAnimating, "leaving the corner must hide immediately")
+        require(app.panel.window.isVisible, "leaving the corner must keep the panel visible")
+        let strip = app.panel.frames[0]
+        let x = strip.x + RowLayout.width(app.panel.frames) / 2 + strip.width / 2
+        let point = app.panel.window.contentView!.convert(NSPoint(x: x, y: 20), to: nil)
+        let doubleClick = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: app.panel.window.windowNumber, context: nil,
+                                            eventNumber: 1, clickCount: 2, pressure: 1)!
+        app.panel.input.down(doubleClick)
+        require(!app.panel.window.isVisible && !app.panel.isAnimating, "strip double-click must hide immediately")
+        cornerCursor = corner
+        app.cursorMoved()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.75))
+        require(app.panel.window.isVisible, "strip double-click must rearm the hot corner")
         app.stopWatchingCorner()
     }
 }

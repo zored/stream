@@ -48,7 +48,7 @@ final class ScreenApp: NSObject, NSApplicationDelegate {
                 }
             }
             NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.hidePanel()
+                self?.cancelDwell()
                 self?.cursorMoved()
             }
             device = Device { [weak self] in self?.deviceChanged($0) }
@@ -81,12 +81,12 @@ final class ScreenApp: NSObject, NSApplicationDelegate {
     }
 
     private func cursorMoved() {
-        guard !mouseMonitors.isEmpty else { return }
+        guard !mouseMonitors.isEmpty, panel.isHidden else { return }
         guard cursorInCorner() else {
-            hidePanel()
+            cancelDwell()
             return
         }
-        guard panel.isHidden, dwellWork == nil else { return }
+        guard dwellWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.dwellWork = nil
@@ -101,16 +101,16 @@ final class ScreenApp: NSObject, NSApplicationDelegate {
         return HotCorner.contains(NSEvent.mouseLocation, in: screen.frame)
     }
 
-    private func hidePanel() {
+    private func cancelDwell() {
         dwellWork?.cancel()
         dwellWork = nil
-        panel?.hide()
     }
 
     private func stopWatchingCorner() {
         mouseMonitors.forEach(NSEvent.removeMonitor)
         mouseMonitors.removeAll()
-        hidePanel()
+        cancelDwell()
+        panel?.hide()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

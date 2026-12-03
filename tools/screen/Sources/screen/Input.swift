@@ -51,6 +51,10 @@ final class Input {
             connection.press(id, down: true)
         case let .strip(side):
             guard event.buttonNumber == 0 else { return }
+            if event.clickCount == 2 {
+                panel.hide()
+                return
+            }
             panel.freezeLayout()
             let y = panel.deviceY(point, frame: frame, side: side)
             gesture.y = y
