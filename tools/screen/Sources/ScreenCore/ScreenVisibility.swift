@@ -1,23 +1,11 @@
-public enum ScreenVisibility {
-    public static func revealArmed(devicePlugged: Bool) -> Bool { !devicePlugged }
-}
+import CoreGraphics
 
-public enum RevealStep: Equatable, Sendable {
-    case none, start, cancel
-}
+public enum HotCorner {
+    public static let dwell = 0.5
 
-public enum Reveal {
-    public static let edge = 2.0
-    public static let peek = 10.0
-    public static let band = peek + 4
-    public static let delay = 1.2
-    public static let retract = 0.08
-    public static let travel = 4 + RowLayout.maxTile
-    public static let peekSlide = (4 + RowLayout.tile - peek) / travel
-    public static let edgeSlide = (4 + RowLayout.tile) / travel
-
-    public static func step(distanceFromTop: Double, peeking: Bool) -> RevealStep {
-        if peeking { return distanceFromTop > band ? .cancel : .none }
-        return distanceFromTop <= edge ? .start : .none
+    public static func contains(_ point: CGPoint, in frame: CGRect) -> Bool {
+        let fromLeft = point.x - frame.minX
+        let fromTop = frame.maxY - point.y
+        return (0...2).contains(fromLeft) && (0...2).contains(fromTop)
     }
 }

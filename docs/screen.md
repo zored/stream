@@ -1,6 +1,6 @@
 # Screen panel
 
-An on-screen controller panel for macOS, available only while the USB controller is unplugged; it starts hidden above the screen.
+An on-screen controller panel for macOS, available only while the USB controller is unplugged. It stays hidden until the cursor rests in the primary display’s top-left corner for 0.5 s.
 **Verified** = observed here, **assumed** = read or reasoned, not checked.
 
 ## What it is
@@ -40,14 +40,12 @@ Companion ──Satellite TCP :16622── screen app ── NSPanel at the top 
 | drag / wheel along the left strip | `POST :47113/volume/drag?dy=` (device px) |
 | drag along the right strip | `POST :47117/ai/slide?y=` (device px, absolute) |
 | strip press / release | `POST :47128/emoji/start\|end?s=l\|r&y=` |
-| double click on a strip | hide the panel (strip taps do nothing on the device, [controls.md](controls.md)) |
-| cursor at the top screen edge (≤ 2 pt) for 1.2 s while hidden | peek, then show the panel again |
+| cursor in the top-left corner (within 2 pt of both edges) for 0.5 s | show the panel until the cursor leaves the corner |
 
 A release goes to the control pressed on mouse down, even outside the panel. A tile swipe waits for the daemon reply:
 any status except `404` releases the tile immediately; `404` keeps the normal release on mouse up. A mouse up during the request
 waits for that reply, then releases once. Wheel direction follows physical movement (up = knob right), independent of natural scrolling;
 mouse wheels use one delta unit per step and precise trackpads accumulate 10 pt per step.
-The second click of a strip double click hides the panel without sending another emoji start/end pair.
 
 Strip mouse position → device y (0 … 270, 0 = top): left strip `y = 270 · x / width`, right strip `y = 270 · (1 − x / width)`.
 
@@ -88,12 +86,9 @@ and exits with status 1; launchd restarts it. An intentional disconnect sends `R
 
 ## When it shows
 
-- USB controller plugged (IOKit matched/terminated, VID `0x1532`, PID `0x0D06`) → the row slides up, Satellite sends `REMOVE-DEVICE` and disconnects. Unplugged, including the first USB check at process start → Satellite connects and the row stays hidden above the screen with the top-edge reveal armed, as after a strip double click. A fresh panel is never ordered on screen before a peek, so no expanded frame flashes. Verified 2026-11-09: launch with the controller plugged logs `device plugged=true`, keeps no `:16622` socket.
-- Double click on a strip slides the row up over 120 ms and hides it. Plugging hides the row without the reveal; unplugging hides it with the reveal armed.
-- Hidden (unplug or strip double click), a global `mouseMoved` monitor runs (assumed: needs no Accessibility). Cursor ≤ 2 pt from the top of the primary display starts a peek at once: the row jumps (invisibly) to tiles touching the top edge, then over 1.2 s slides down with a cubic ease-out (fast start, ~23 % of the way in the first 0.1 s) until 10 pt of each resting tile is visible. After 1.2 s the panel shows completely. Cursor more than 14 pt below the top during the peek → the row flies back up in 80 ms; the next touch of the edge starts a new 1.2 s peek. The peek ignores mouse input.
-- Input is disabled during every transition.
-- Idle CPU target ≈ 0: USB notifications, frames and mouse events drive the panel (P2). There is no cursor polling: the 1.2 s reveal is a one-shot `DispatchWorkItem`, so a cursor resting at the edge needs no events. A primary-screen CADisplayLink drives hover/visibility transitions at the refresh rate reported by AppKit and is invalidated when settled. A two-second Satellite heartbeat runs only while connected because Companion closes idle sockets after five seconds; disconnect cancels it. The five-second probe exit is diagnostic only.
-- Measured 2026-11-09: with the controller plugged the installed app used 0.01 s CPU in 30 s (`ps`). The AppKit regression spends ~0.08 s CPU during one 0.6 s peek (the reveal delay then; 1.2 s since 2026-11-15) at the display refresh rate. The user confirmed USB hide/show and the 0.6 s peek on the device and desktop (2026-11-09).
+- Plugging in the USB controller (VID `0x1532`, PID `0x0D06`) hides the panel and disconnects Satellite. Unplugging reconnects Satellite and enables the hot corner.
+- The panel stays hidden for the full 0.5 s dwell. Leaving the corner cancels a pending reveal or hides a visible panel immediately.
+- Mouse movement drives the hot corner without polling. A one-shot work item checks the cursor again before showing the panel. A display link runs only during the reveal and hover animations.
 
 ## Install and verify
 
@@ -107,13 +102,9 @@ Verified in this continuation: a standalone IOKit run detected the plugged contr
 the LaunchAgent plist passes `plutil -lint`. The plugged-device probe received all 12 tile and 6 strip ids and exited with status 0 after the heartbeat fix; tRPC confirmed the common group. The user confirmed that the panel appears to work visually. Detailed input checks below are pending:
 
 - Confirm the common group in Companion → Surfaces.
-- With the controller unplugged, tile 4 press must log `Button 1/0/3 pressed`; wheel on tile 1 changes volume;
-  right click on tile 12 toggles scroll mode; middle click on tile 7 presses кнопка 7; left-strip drag changes volume.
-- Release outside the pressed tile: confirm no control stays pressed.
-- USB transitions (ask the user to handle the cable): plug → the row slides up and the log shows `device plugged=true`; unplug → it stays hidden, frames arrive, the top-edge peek brings it down.
-- Double click a strip with the emoji picker closed: hide without changing state. Hold the cursor at the top edge: a 10 pt sliver slides in over 1.2 s, then the full row. Move away before 1.2 s: the sliver flies back up.
-  If macOS asks for Accessibility, stop for the user to grant permission.
-- Change the primary display or disconnect it: the panel follows the primary display.
+- Unplug the controller. Hold the cursor on the top edge away from the left corner: nothing appears. Move through the corner in less than 0.5 s: nothing appears.
+- Rest the cursor in the primary display’s top-left corner for 0.5 s. The panel appears and stays visible until the cursor moves away. Move back: the full dwell is required again.
+- Change the primary display or disconnect it: the hot corner moves with the panel.
 - Restart Companion: the app exits, launchd restarts it, then reconnects.
 - CPU sampling of the installed app (`top`, seven samples at 10 s) observed 0.0–3.9 % with live Companion frames. Cursor inactivity was not controlled, so the idle target remains unverified.
 
@@ -126,7 +117,7 @@ the LaunchAgent plist passes `plutil -lint`. The plugged-device probe received a
 
 Shutdown regression: `python3 tools/screen/check_shutdown.py` builds a temporary app against an isolated TCP server, delays REMOVE-DEVICE and checks it arrives before EOF with exit 0. Verified RED→GREEN. Termination first cancels the AppKit request, drains disconnect asynchronously, then requests termination again; `terminateLater` stalled this command-line AppKit runloop in the regression.
 
-Panel regression: `python3 tools/screen/check_panel.py` compiles the real AppKit panel with a fixed cursor fixture and posts an in-process focus-loss notification. It checks that a fresh panel starts hidden and ordered out with no animation, hover interpolation, collapse on focus loss, animated hide/reveal, the slow peek, fast retract and show after a settled peek. On 2026-11-09 one of 15 runs failed with an uncaptured message; the next 14 passed. The original implementation reproduced the stuck magnification before the fix.
+Panel regression: `python3 tools/screen/check_panel.py` runs the AppKit panel with a cursor fixture. It checks the startup state, hover and focus reset, and verifies that leaving and re-entering the corner starts a new dwell. Leaving after the reveal must hide the panel immediately.
 
 Verified after the animation update: full `make test`, AppKit panel regression (including unsupported clicks during collapse), shutdown regression, signed release build and LaunchAgent restart. Visual quality of glass/refraction is still unverified; native screenshot attempts timed out. P2 permits a display link only while the panel is transitioning; the runtime check confirms it stops after hover, focus reset and visibility animations.
 

@@ -22,10 +22,9 @@ final class Panel {
     private var displayLink: CADisplayLink?
     private var animationTime = CACurrentMediaTime()
     private var layoutMotion: (tracker: HoverMotion, to: [ElementFrame], time: TimeInterval)?
-    private var visibilityMotion: (from: Double, to: Double, start: TimeInterval, duration: TimeInterval)?
+    private var showStart: TimeInterval?
     private(set) var slide = 1.0
     private var wantsVisible = false
-    var onStripDoubleClick: () -> Void = {}
     private(set) var frames = RowLayout.frames(cursorX: nil)
     private(set) var input: Input!
     var isHidden: Bool { !wantsVisible }
@@ -67,7 +66,7 @@ final class Panel {
             panel.applyLayout()
             panel.displayLink?.invalidate()
             panel.displayLink = nil
-            if panel.visibilityMotion != nil { panel.startAnimation() }
+            if panel.showStart != nil { panel.startAnimation() }
         }
         observe(.default, NSApplication.didResignActiveNotification) { $0.focusLost() }
         observe(.default, NSApplication.didHideNotification) { $0.focusLost() }
@@ -92,11 +91,10 @@ final class Panel {
 
     func show() {
         guard !wantsVisible else { return }
-        advance()
         wantsVisible = true
         window.ignoresMouseEvents = false
         window.orderFrontRegardless()
-        visibilityMotion = (slide, 0, CACurrentMediaTime(), Motion.visibilityDuration)
+        showStart = CACurrentMediaTime()
         startAnimation()
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
             self?.relayout(hover: true)
@@ -106,30 +104,18 @@ final class Panel {
 
     func hide() {
         guard wantsVisible else { return }
-        advance()
         wantsVisible = false
         window.ignoresMouseEvents = true
+        window.orderOut(nil)
+        releaseAll()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
-        setLayoutTarget(layoutFrames(cursorX: nil))
-        visibilityMotion = (slide, 1, CACurrentMediaTime(), Motion.visibilityDuration)
-        startAnimation()
-    }
-
-    func peek() {
-        guard !wantsVisible else { return }
-        advance()
-        slide = min(slide, Reveal.edgeSlide)
-        window.orderFrontRegardless()
-        visibilityMotion = (slide, Reveal.peekSlide, CACurrentMediaTime(), Reveal.delay)
-        startAnimation()
-    }
-
-    func retract() {
-        guard !wantsVisible else { return }
-        advance()
-        visibilityMotion = (slide, 1, CACurrentMediaTime(), Reveal.retract)
-        startAnimation()
+        showStart = nil
+        slide = 1
+        layoutMotion = nil
+        frames = layoutFrames(cursorX: nil)
+        applyLayout()
+        stopAnimationIfIdle()
     }
 
     func releaseAll() { input.releaseAll() }
@@ -147,7 +133,7 @@ final class Panel {
     func relayout(hover: Bool = false) {
         guard !input.isHeld, let screen = NSScreen.screens.first else { return }
         let location = NSEvent.mouseLocation
-        let cursor = hover && wantsVisible && visibilityMotion == nil && window.frame.contains(location)
+        let cursor = hover && wantsVisible && showStart == nil && window.frame.contains(location)
             ? Double(location.x - screen.frame.midX) : nil
         let target = layoutFrames(cursorX: cursor)
         if let motion = layoutMotion, motion.to == target { return }
@@ -190,7 +176,7 @@ final class Panel {
     }
 
     private func stopAnimationIfIdle() {
-        if layoutMotion == nil && visibilityMotion == nil { displayLink?.invalidate(); displayLink = nil }
+        if layoutMotion == nil && showStart == nil { displayLink?.invalidate(); displayLink = nil }
     }
 
     private func advance(at timestamp: TimeInterval? = nil) {
@@ -202,14 +188,10 @@ final class Panel {
             motion.time = now
             layoutMotion = motion.tracker.isSettled ? nil : motion
         }
-        if let motion = visibilityMotion {
-            let progress = (now - motion.start) / motion.duration
-            let ease = motion.duration == Reveal.delay ? Motion.easeOut : Motion.value
-            slide = ease(motion.from, motion.to, progress)
-            if progress >= 1 {
-                visibilityMotion = nil
-                if motion.to == 1 { window.orderOut(nil) }
-            }
+        if let showStart {
+            let progress = (now - showStart) / Motion.visibilityDuration
+            slide = Motion.value(from: 1, to: 0, progress: progress)
+            if progress >= 1 { self.showStart = nil }
         }
         applyLayout()
         stopAnimationIfIdle()
@@ -225,14 +207,14 @@ final class Panel {
         if window.frame != bounds { window.setFrame(bounds, display: false) }
         for frame in frames {
             let tile = tiles[frame.element]!
-            tile.frame = CGRect(x: frame.x + width / 2, y: 4 - Reveal.travel * slide, width: frame.width, height: frame.height)
+            tile.frame = CGRect(x: frame.x + width / 2, y: 4 - (4 + RowLayout.maxTile) * slide, width: frame.width, height: frame.height)
             tile.setRadius(4 * frame.scale)
         }
         CATransaction.commit()
     }
 
     func hit(_ point: NSPoint) -> ElementFrame? {
-        guard wantsVisible, visibilityMotion == nil else { return nil }
+        guard wantsVisible, showStart == nil else { return nil }
         let x = point.x - RowLayout.width(frames) / 2
         return frames.first { x >= $0.x && x < $0.x + $0.width && point.y >= 4 && point.y < 4 + $0.height }
     }

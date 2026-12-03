@@ -22,6 +22,40 @@ def main():
         if "NSEvent.mouseLocation" not in panel:
             raise RuntimeError("Panel no longer reads NSEvent.mouseLocation; update the cursor fixture")
         (work / "Panel.swift").write_text(panel.replace("NSEvent.mouseLocation", "fixedMouseLocation()"))
+        app, separator, _ = (ROOT / "Sources/screen/main.swift").read_text().partition("\nlet application =")
+        if not separator or "NSEvent.mouseLocation" not in app:
+            raise RuntimeError("Update the hot-corner cursor fixture")
+        work.joinpath("ScreenApp.swift").write_text(app.replace("NSEvent.mouseLocation", "cornerCursor") + '''
+extension ScreenApp {
+    static func checkHotCorner() {
+        let app = ScreenApp()
+        app.panel = Panel(connection: app.connection)
+        let frame = NSScreen.screens.first!.frame
+        let corner = NSPoint(x: frame.minX, y: frame.maxY)
+        let topEdge = NSPoint(x: frame.midX, y: frame.maxY)
+        cornerCursor = topEdge
+        app.watchCorner()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+        require(!app.panel.window.isVisible, "top edge outside the corner must not reveal")
+        cornerCursor = corner
+        app.cursorMoved()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+        require(!app.panel.window.isVisible, "no peek before dwell")
+        cornerCursor = topEdge
+        app.cursorMoved()
+        cornerCursor = corner
+        app.cursorMoved()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+        require(!app.panel.window.isVisible, "re-entry must start a fresh dwell")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+        require(app.panel.window.isVisible && app.panel.slide == 0, "sustained corner hold must fully reveal")
+        cornerCursor = topEdge
+        app.cursorMoved()
+        require(!app.panel.window.isVisible && !app.panel.isAnimating, "leaving the corner must hide immediately")
+        app.stopWatchingCorner()
+    }
+}
+''')
         (work / "main.swift").write_text('''import AppKit
 import ScreenCore
 
@@ -156,44 +190,20 @@ for unsupportedKnob in [false, true] {
     require(!panel.isAnimating, "invalid click must leave no animation timer")
 }
 panel.hide()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
-require(panel.window.isVisible, "hide must slide before ordering the panel out")
-require(panel.isAnimating, "hide must animate at an intermediate time")
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
-require(!panel.window.isVisible, "hide must eventually order the panel out")
-require(!panel.isAnimating, "hide animation must settle")
+require(!panel.window.isVisible && !panel.isAnimating && panel.slide == 1, "hide must immediately order out and reset the panel")
 panel.show()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
-require(panel.window.isVisible && !panel.isAnimating, "reveal must finish visible with no animation timer")
 panel.hide()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
-panel.peek()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: Reveal.delay * 0.4))
-require(panel.window.isVisible && panel.isAnimating, "peek must still be sliding")
-require(panel.slide > Reveal.peekSlide, "peek must be partway")
-let visible = 4 + RowLayout.tile - Reveal.travel * panel.slide
-require(visible > Reveal.peek * 0.3, "peek must visibly start after 0.5 s; visible=\\(visible)")
-panel.retract()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
-require(!panel.window.isVisible && !panel.isAnimating && panel.slide == 1, "retract must hide fast and stop the timer")
-let peekCPU = clock()
-panel.peek()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: Reveal.delay + 0.1))
-print("peek cpu: \(Double(clock() - peekCPU) / Double(CLOCKS_PER_SEC)) s over \(Reveal.delay) s")
-require(panel.window.isVisible && !panel.isAnimating, "settled peek must stay visible with no timer")
-require(abs(panel.slide - Reveal.peekSlide) < 1e-9, "peek must settle at its sliver")
-panel.show()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
-require(panel.window.isVisible && panel.slide == 0 && !panel.isAnimating, "show after peek must finish fully visible")
-panel.hide()
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+require(!panel.window.isVisible && !panel.isAnimating, "hide during reveal must stop the animation")
+
+var cornerCursor = NSPoint.zero
+ScreenApp.checkHotCorner()
 print("panel ok")
 ''')
         sources = [str(path) for path in sorted((ROOT / "Sources/screen").glob("*.swift"))
                    if path.name not in {"main.swift", "Panel.swift"}]
         subprocess.run(common + ["-I", str(work), "-L", str(work), "-lScreenCore", "-Xlinker", "-rpath",
                                  "-Xlinker", str(work)] + sources
-                       + [str(work / "Panel.swift"), str(work / "main.swift"), "-o", str(work / "check-panel")],
+                       + [str(work / name) for name in ("Panel.swift", "ScreenApp.swift", "main.swift")] + ["-o", str(work / "check-panel")],
                        cwd=work, env=environment, check=True)
         subprocess.run([str(work / "check-panel")], cwd=work, env=environment, check=True, timeout=20)
 

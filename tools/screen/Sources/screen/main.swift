@@ -5,11 +5,10 @@ final class ScreenApp: NSObject, NSApplicationDelegate {
     private let connection = SatelliteConnection()
     private var panel: Panel!
     private var device: Device?
-    private var userHidden = false
     private var plugged = false
     private var asleep = false
-    private var monitor: Any?
-    private var reveal: DispatchWorkItem?
+    private var mouseMonitors: [Any] = []
+    private var dwellWork: DispatchWorkItem?
     private var terminating = false
     private var cleanupComplete = false
     private var signals: [DispatchSourceSignal] = []
@@ -20,7 +19,6 @@ final class ScreenApp: NSObject, NSApplicationDelegate {
             self?.panel.frame(id: id, data: data, image: image)
             if CommandLine.arguments.contains("--probe") { log("KEY-STATE \(id.id)") }
         }
-        panel.onStripDoubleClick = { [weak self] in self?.conceal() }
         for number in [SIGINT, SIGTERM] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
@@ -37,14 +35,21 @@ final class ScreenApp: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 log("sleep")
                 self.asleep = true
-                self.panel.releaseAll()
+                self.stopWatchingCorner()
                 self.connection.disconnect()
             }
             workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 log("wake")
                 self.asleep = false
-                if !self.plugged { self.connection.connect() }
+                if !self.plugged {
+                    self.connection.connect()
+                    self.watchCorner()
+                }
+            }
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.hidePanel()
+                self?.cursorMoved()
             }
             device = Device { [weak self] in self?.deviceChanged($0) }
         }
@@ -53,68 +58,66 @@ final class ScreenApp: NSObject, NSApplicationDelegate {
     private func deviceChanged(_ isPlugged: Bool) {
         log("device plugged=\(isPlugged)")
         plugged = isPlugged
-        userHidden = false
-        stopReveal()
-        if ScreenVisibility.revealArmed(devicePlugged: isPlugged) {
-            if !asleep { connection.connect() }
-            conceal()
-        } else {
-            panel.releaseAll()
-            panel.hide()
+        if isPlugged {
+            stopWatchingCorner()
             connection.disconnect()
+        } else if !asleep {
+            connection.connect()
+            watchCorner()
         }
     }
 
-    private func conceal() {
-        panel.releaseAll()
-        panel.hide()
-        userHidden = true
-        stopReveal()
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.cursorMoved() }
-        guard monitor != nil else { fail("cannot install global mouse monitor") }
+    private func watchCorner() {
+        guard !terminating, mouseMonitors.isEmpty else { return }
+        let movement: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        guard let global = NSEvent.addGlobalMonitorForEvents(matching: movement, handler: { [weak self] _ in
+            self?.cursorMoved()
+        }), let local = NSEvent.addLocalMonitorForEvents(matching: movement, handler: { [weak self] event in
+            self?.cursorMoved()
+            return event
+        }) else { fail("cannot install hot-corner mouse monitors") }
+        mouseMonitors = [global, local]
+        cursorMoved()
     }
 
     private func cursorMoved() {
-        guard userHidden, let screen = NSScreen.screens.first else { return }
-        let point = NSEvent.mouseLocation
-        let inside = point.x >= screen.frame.minX && point.x < screen.frame.maxX && point.y <= screen.frame.maxY
-        let distance = inside ? Double(screen.frame.maxY - point.y) : .infinity
-        switch Reveal.step(distanceFromTop: distance, peeking: reveal != nil) {
-        case .start:
-            panel.peek()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.userHidden = false
-                self.stopReveal()
-                self.panel.show()
-            }
-            reveal = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + Reveal.delay, execute: work)
-        case .cancel:
-            reveal?.cancel()
-            reveal = nil
-            panel.retract()
-        case .none: break
+        guard !mouseMonitors.isEmpty else { return }
+        guard cursorInCorner() else {
+            hidePanel()
+            return
         }
+        guard panel.isHidden, dwellWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.dwellWork = nil
+            if self.cursorInCorner() { self.panel.show() }
+        }
+        dwellWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + HotCorner.dwell, execute: work)
     }
 
-    private func stopReveal() {
-        reveal?.cancel()
-        reveal = nil
-        removeMonitor()
+    private func cursorInCorner() -> Bool {
+        guard let screen = NSScreen.screens.first else { return false }
+        return HotCorner.contains(NSEvent.mouseLocation, in: screen.frame)
     }
 
-    private func removeMonitor() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+    private func hidePanel() {
+        dwellWork?.cancel()
+        dwellWork = nil
+        panel?.hide()
+    }
+
+    private func stopWatchingCorner() {
+        mouseMonitors.forEach(NSEvent.removeMonitor)
+        mouseMonitors.removeAll()
+        hidePanel()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if cleanupComplete { return .terminateNow }
         guard !terminating else { return .terminateCancel }
         terminating = true
-        stopReveal()
-        panel?.releaseAll()
+        stopWatchingCorner()
         connection.disconnect { [weak self] in
             self?.cleanupComplete = true
             sender.terminate(nil)

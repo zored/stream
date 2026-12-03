@@ -36,11 +36,6 @@ final class Input {
     func down(_ event: NSEvent) {
         let point = panel.point(event)
         guard let frame = panel.hit(point), gestures[event.buttonNumber] == nil else { return }
-        if case .strip = frame.element, event.buttonNumber == 0, event.clickCount == 2 {
-            releaseAll()
-            panel.onStripDoubleClick()
-            return
-        }
         let gesture = Gesture(frame: frame, point: point, event: event)
         switch frame.element {
         case let .tile(n, grid):
