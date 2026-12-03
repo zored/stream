@@ -39,7 +39,14 @@ func main() {
 	usageProxy := flag.String("usage-proxy", "", "HTTP proxy for Open-Meteo")
 	launcherPath := flag.String("gta-launcher", "", "path to GTA6 Launcher.exe (defaults to ai/steamdeck/launcher in the user profile)")
 	flag.StringVar(&mediaCommandPort, "media-command-port", mediaCommandPort, "local helper command port")
+	dialFile := flag.String("dial-config", "", "D100H JSON bindings file; empty = defaults")
+	dialEnabled := flag.Bool("dial", true, "enable D100H GATT input")
 	flag.Parse()
+	dial, err := loadDialConfig(*dialFile, *volumeAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	dial.Enabled = dial.Enabled && *dialEnabled
 	if *launcherPath == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -362,6 +369,7 @@ func main() {
 	go func() { log.Fatal(http.ListenAndServe(*weatherAddr, windowsModes(weatherMux))) }()
 	go func() { log.Fatal(http.ListenAndServe(*kvmAddr, kvmRoutes(switchToMac))) }()
 	go func() { log.Fatal(http.ListenAndServe(*seekAddr, windowsModes(seekMux))) }()
+	startDial(context.Background(), dial, windowsDialActions{dialMedia{vol, br, seeker, winmedia.Post}})
 	log.Fatal(http.ListenAndServe(*volumeAddr, windowsModes(mux)))
 }
 

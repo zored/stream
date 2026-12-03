@@ -101,7 +101,14 @@ func main() {
 	companionLogs := flag.String("companion-logs", filepath.Join(home, "Library/Application Support/companion/logs"), "Companion log dir pruned hourly")
 	companionLogsKeep := flag.Duration("companion-logs-keep", 3*24*time.Hour, "remove Companion logs older than this")
 	npLib := flag.String("nowplaying-lib", filepath.Join(home, ".local/lib/libnowplaying.dylib"), "Now Playing dylib")
+	dialFile := flag.String("dial-config", "", "D100H JSON bindings file; empty = defaults")
+	dialEnabled := flag.Bool("dial", true, "enable D100H GATT input")
 	flag.Parse()
+	dial, err := loadDialConfig(*dialFile, *volumeAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	dial.Enabled = dial.Enabled && *dialEnabled
 	log.SetPrefix("zored_stream: ")
 	lp := logPruner{dir: *companionLogs, keep: *companionLogsKeep}
 	go func() {
@@ -649,5 +656,6 @@ func main() {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	})
+	startDial(context.Background(), dial, darwinDialActions{dialMedia{vol, br, seek, postMediaKey}})
 	inputWatch(in.publish)
 }

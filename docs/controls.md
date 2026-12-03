@@ -335,3 +335,7 @@ The horizontal strips sit at the ends. On a MacBook with a camera cutout, tiles 
 - Double click either strip to slide the row upward out of view. Hold the cursor at the primary display's top edge for 1.2 s: the row starts peeking at once, 10 pt by the end, then comes back. Moving away earlier sends it back up. Unplugging the controller hides the row the same way; plugging it in hides the row with no reveal.
 
 Manual checks of the panel are pending. Technical details and the verification list: [screen.md](screen.md).
+
+## Ulanzi D100H
+
+The dial controls system volume and playback. Hold the knob or a left-side button and turn to adjust brightness, skip tracks or seek. See [D100H bindings and setup](dial.md).

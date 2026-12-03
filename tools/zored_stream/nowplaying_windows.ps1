@@ -32,7 +32,11 @@ while ($true) {
         $session = $manager.GetCurrentSession()
         $line = $null
         while ([MediaCommands]::Queue.TryDequeue([ref]$line)) {
-            if ($session -and $line -match '^seek ([0-9.]+)$') {
+            if ($line -match '^seek ([0-9.]+)$') {
+                if (-not $session) {
+                    [Console]::Error.WriteLine('now playing: no media session to seek')
+                    continue
+                }
                 $seconds = [double]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
                 $accepted = Await ($session.TryChangePlaybackPositionAsync([long]($seconds * 10000000))) ([bool])
                 if (-not $accepted) { [Console]::Error.WriteLine('now playing: player rejected seek') }
