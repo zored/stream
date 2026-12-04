@@ -143,6 +143,9 @@ func main() {
 	handle(brightnessMux, "/brightness/down", brightnessTurn(-1))
 	handle(brightnessMux, "/brightness/up", brightnessTurn(1))
 	handle(brightnessMux, "/brightness/hold", hintPress(hints, "r0", true, func() error {
+		if wf.confirmPick() {
+			return nil
+		}
 		if took, err := pk.press(emojiRight); took {
 			return err
 		}

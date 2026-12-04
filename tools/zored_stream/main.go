@@ -339,6 +339,9 @@ func main() {
 			if took, err := oc.knob(true); took {
 				return br.level(), err
 			}
+			if wf.confirmPick() {
+				return br.level(), nil
+			}
 			if took, err := pk.press(emojiRight); took {
 				return br.level(), err
 			}

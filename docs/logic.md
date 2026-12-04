@@ -221,7 +221,7 @@ Three cells draw one 270 px tall picture (`gen_pages.py` `volume_cell`), bottom 
 | Tile | Module | Behaviour summary |
 |---|---|---|
 | ряд 1, колонка 1 — headphones (`0/2`) | `:47123` | tap toggles Bluetooth headset ↔ built-in speakers; auto-route to `Logi*` / USB mic on arrival; `headphones_svg` |
-| ряд 1, колонка 2 — wi-fi (`0/3`) | `:47124` | hold 400 ms = wi-fi power (F21); tap opens a 5 s network pick on крутилка справа, ряд 1, join after a 1 s pause; a tap while it is open steps through `-wifi-cycle` (`bo phone`, `VK_Team`, `zored_smart`); `wifi_svg` |
+| ряд 1, колонка 2 — wi-fi (`0/3`) | `:47124` | hold 400 ms = wi-fi power (F21); tap opens a 5 s network pick on крутилка справа, ряд 1, press the knob to join; a tap while it is open steps through `-wifi-cycle` (`bo phone`, `VK_Team`, `zored_smart`); `wifi_svg` |
 | ряд 1, колонка 3 — layout (`0/4`) | `:47127` | tap = next keyboard layout; `input_svg` crossfades 0.3 s (12 frames) |
 | ряд 1, колонка 4 — keep-awake (`0/5`) | `:47122` | down/up timed in the daemon: < 1 s asks `session is active`, then `start new session` without options (Amphetamine's default session = its right click) or `end session`, never a restart; 1–3 s then release = end + sleep; > 3 s nothing (F16); `power_svg`; each second: all displays asleep → `screen_off = 1` + hollow white moon (every other MEDIA control blacked out), screen locked → small gray lock top-right beside the sun (the sun keeps the keep-awake state); system sleep → the fork's `close()` draws the hollow moon; the daemon never touches clamshell sleep (S8; lid closed is powerd's desktop mode); Win: none |
 | ряд 2, колонка 2 — emoji (`1/3`) | `:47128` | picker 4 s on both strips + knobs 1 (F22) |
@@ -464,7 +464,7 @@ scroller mode, pressed/turned, held modifier, release timer, app-windows deadlin
 | 47120 | choice mode | AX of Claude Desktop / iTerm2 every 0.5 s | settle 300 ms, keep 3 polls | none |
 | 47122 | keep-awake, sleep | Amphetamine via `osascript`, IOPM assertions every 2 s, re-read 30 s | tap < 1 s toggles the default session; sleep arm 1 s, cancel 3 s | `SetThreadExecutionState`, `SetSuspendState` |
 | 47123 | headphones | IOBluetooth + CoreAudio, poll 2 s | connect wait 10 s, error shown 3 s | Bluetooth + `IPolicyConfig` (undocumented) |
-| 47124 | wi-fi + Viscosity | CoreWLAN, private CoreWiFi (SSID, list, join), `ipconfig` (router), Control Center via `osascript` (join fallback), poll 3 s, internet probe 15 s | pick 5 s, join after 1 s, link wait 15 s, VPN 1 s after, retry once after 20 s; recovery with keep-awake on after 30 s without a joined network: last network, then `-wifi-fallback`, 1 min between rounds | `netsh wlan`, WLAN API |
+| 47124 | wi-fi + Viscosity | CoreWLAN, private CoreWiFi (SSID, list, join), `ipconfig` (router), Control Center via `osascript` (manual join fallback), poll 3 s, internet probe 15 s | pick 5 s, press knob to join, link wait 15 s, VPN 1 s after, retry once after 20 s; recovery with keep-awake on after 30 s of confirmed link-down: last network, then `-wifi-fallback`, 1 min between rounds | `netsh wlan`, WLAN API |
 | 47125 | KVM | Wake-on-LAN UDP + `m1ddc` | LED white 0.3 s | WOL is portable; DDC via `dxva2` |
 | 47126 | calendar | EventKit, poll 1 min; CoreText PNG text | list 5 s, horizon 7 days, glow from 5 min before an event | Outlook / Graph |
 | 47127 | layout | Text Input Sources, notification on the main run loop | crossfade 0.3 s | `ActivateKeyboardLayout`, `WM_INPUTLANGCHANGE` |

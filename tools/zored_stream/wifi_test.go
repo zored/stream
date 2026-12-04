@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func TestRecoverDue(t *testing.T) {
 	awake := true
 	fresh := func() *wifi {
 		awake = true
-		return &wifi{fallback: "bo phone", awake: func() bool { return awake }, on: true, lostAt: time.Now().Add(-wifiLostFor)}
+		return &wifi{fallback: "bo phone", awake: func() bool { return awake }, on: true, link: wifiLinkDisconnected, lostAt: time.Now().Add(-wifiLostFor)}
 	}
 	if !fresh().recoverDueLocked() {
 		t.Error("awake, no network for 30 s, wi-fi on: want recovery")
@@ -37,7 +38,9 @@ func TestRecoverDue(t *testing.T) {
 		"online":     func(w *wifi) { w.online = true },
 		"just lost":  func(w *wifi) { w.lostAt = time.Now() },
 		"never lost": func(w *wifi) { w.lostAt = time.Time{} },
-		"joined":     func(w *wifi) { w.ssid = "home" },
+		"joined":     func(w *wifi) { w.ssid, w.link = "home", wifiLinkAssociated },
+		"unknown":    func(w *wifi) { w.link = wifiLinkUnknown },
+		"hidden":     func(w *wifi) { w.link = wifiLinkAssociated },
 		"running":    func(w *wifi) { w.recovering = true },
 		"picking":    func(w *wifi) { w.pickTill = time.Now().Add(time.Minute) },
 		"joining":    func(w *wifi) { w.joining, w.joinTill = "x", time.Now().Add(time.Minute) },
@@ -66,6 +69,47 @@ func TestIpconfigLink(t *testing.T) {
 	}
 	if l := ipconfigLink("  SSID : <redacted>\n"); l.router.IsValid() {
 		t.Errorf("no router: %+v", l)
+	}
+	if l := ipconfigLink("  LinkStatusActive : TRUE\n  SSID : <redacted>\n    Addresses : <array> {\n      0 : 192.168.4.2\n    }\n"); l.association != wifiLinkAssociated || !l.hasIP {
+		t.Errorf("redacted but connected with IP: %+v", l)
+	}
+	if l := ipconfigLink("  LinkStatusActive : FALSE\n    Addresses : <array> {\n      0 : fe80::1\n    }\n"); l.association != wifiLinkDisconnected || l.hasIP {
+		t.Errorf("disconnected with link-local IP: %+v", l)
+	}
+	if l := ipconfigLink(""); l.association != wifiLinkUnknown || l.hasIP {
+		t.Errorf("missing link summary: %+v", l)
+	}
+}
+
+func TestWifiRecoveryAllowed(t *testing.T) {
+	down := wifiLink{association: wifiLinkDisconnected}
+	up := wifiLink{association: wifiLinkAssociated, hasIP: true}
+	for _, tc := range []struct {
+		name   string
+		before wifiLink
+		after  wifiLink
+		err    error
+		online bool
+		want   bool
+	}{
+		{name: "offline and disconnected", before: down, after: down, want: true},
+		{name: "unreadable link", err: errors.New("no link status")},
+		{name: "unknown SSID and link state"},
+		{name: "associated despite failed probe", before: up},
+		{name: "assigned IP despite link-down", before: wifiLink{association: wifiLinkDisconnected, hasIP: true}},
+		{name: "reachable", before: down, after: down, online: true},
+		{name: "rejoined during probe", before: down, after: up},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := tc.before
+			allowed := wifiRecoveryAllowed(func() (wifiLink, error) { return link, tc.err }, func() bool {
+				link = tc.after
+				return tc.online
+			})
+			if allowed != tc.want {
+				t.Errorf("recovery allowed = %v, want %v", allowed, tc.want)
+			}
+		})
 	}
 }
 
@@ -124,9 +168,11 @@ func TestTouchCyclesWhilePicking(t *testing.T) {
 		if err := w.touch(); err != nil {
 			t.Fatal(err)
 		}
-		w.join.Stop()
 		if got := w.list[w.pick]; got != want {
 			t.Fatalf("pick %q, want %q", got, want)
+		}
+		if w.joining != "" {
+			t.Fatalf("touch started a join to %q", w.joining)
 		}
 	}
 }

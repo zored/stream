@@ -249,9 +249,14 @@ func wifiCurrent() (wifiLink, error) {
 	err := withWLAN(func(client wlanClient) error {
 		var err error
 		link.ssid, err = client.currentSSID()
-		if err != nil || link.ssid == "" {
+		if err != nil {
 			return err
 		}
+		if link.ssid == "" {
+			link.association = wifiLinkDisconnected
+			return nil
+		}
+		link.association = wifiLinkAssociated
 		link.router, err = wlanIPv4Gateway(client.id)
 		return err
 	})
@@ -403,7 +408,7 @@ func (w *wifi) poll() {
 		w.vpn, w.tunnel, w.vpnAt = vpn, tunnel, time.Now()
 	}
 	changed := link.ssid != w.ssid
-	w.on, w.ssid, w.phone = on, link.ssid, link.phone()
+	w.on, w.ssid, w.phone, w.link = on, link.ssid, link.phone(), link.association
 	if link.ssid != "" && link.ssid == w.joining {
 		w.joining = ""
 	}

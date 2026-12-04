@@ -47,10 +47,13 @@ func wifiCurrent() (wifiLink, error) {
 	l := ipconfigLink(string(out))
 	var ssid *C.char
 	if C.wifi_ssid(&ssid) == 0 {
-		return wifiLink{}, errors.New("wi-fi: CoreWiFi has no CWFInterface")
+		return l, errors.New("wi-fi: CoreWiFi has no CWFInterface")
 	}
 	defer C.free(unsafe.Pointer(ssid))
 	l.ssid = C.GoString(ssid)
+	if l.ssid != "" {
+		l.association = wifiLinkAssociated
+	}
 	return l, nil
 }
 
@@ -155,18 +158,43 @@ func wifiList(fresh bool) ([]string, error) {
 	return nil, nil
 }
 
-func wifiJoin(ssid string) error {
+func wifiJoinCore(ssid string, recovery C.int) error {
 	name := C.CString(ssid)
 	defer C.free(unsafe.Pointer(name))
-	failure := C.wifi_join(name)
+	failure := C.wifi_join(name, recovery)
 	if failure == nil {
 		return nil
 	}
 	defer C.free(unsafe.Pointer(failure))
-	log.Printf("wi-fi join %q: %s, trying Control Center", ssid, C.GoString(failure))
-	C.wifi_disassociate()
-	_, err := wifiMenuRun("join", ssid)
+	return errors.New(C.GoString(failure))
+}
+
+func wifiJoin(ssid string) error {
+	err := wifiJoinCore(ssid, 0)
+	if err == nil {
+		return nil
+	}
+	log.Printf("wi-fi join %q: %v, trying Control Center", ssid, err)
+	_, err = wifiMenuRun("join", ssid)
 	return err
+}
+
+func wifiRecoveryReady() bool {
+	return wifiRecoveryAllowed(func() (wifiLink, error) {
+		on, err := wifiPower()
+		if err != nil || !on {
+			return wifiLink{}, err
+		}
+		return wifiCurrent()
+	}, wifiOnline)
+}
+
+//export wifi_may_recover
+func wifi_may_recover() C.int {
+	if wifiRecoveryReady() {
+		return 1
+	}
+	return 0
 }
 
 const viscosityState = `if application "Viscosity" is running then
@@ -214,6 +242,7 @@ func (w *wifi) poll() {
 	if on {
 		if link, err = wifiCurrent(); err != nil {
 			log.Print(err)
+			link.association = wifiLinkUnknown
 		}
 	}
 	tunnel, err := vpnTunnel()
@@ -233,10 +262,10 @@ func (w *wifi) poll() {
 	if stale {
 		w.vpn, w.tunnel, w.vpnAt = vpn, tunnel, time.Now()
 	}
-	changed := link.ssid != w.ssid
-	w.on, w.ssid, w.phone = on, link.ssid, link.phone()
+	changed := link.ssid != w.ssid || link.association != w.link
+	w.on, w.ssid, w.phone, w.link = on, link.ssid, link.phone(), link.association
 	switch {
-	case !on || link.ssid != "":
+	case !on || link.association != wifiLinkDisconnected || link.hasIP:
 		w.lostAt = time.Time{}
 	case w.lostAt.IsZero():
 		w.lostAt = time.Now()
@@ -289,6 +318,9 @@ func (w *wifi) recover() {
 	w.mu.Unlock()
 	log.Printf("wi-fi recover: no network for %v, trying %q", wifiLostFor, targets)
 	if w.vpnName != "" {
+		if !wifiRecoveryReady() {
+			return
+		}
 		if err := vpnDisconnectAll(); err != nil {
 			log.Print(err)
 			return
@@ -298,11 +330,14 @@ func (w *wifi) recover() {
 		w.mu.Unlock()
 	}
 	for _, ssid := range targets {
+		if !wifiRecoveryReady() {
+			return
+		}
 		w.mu.Lock()
 		w.joining, w.joinTill = ssid, time.Now().Add(wifiJoinFor+wifiJoinFor)
 		w.publishLocked()
 		w.mu.Unlock()
-		if err := wifiJoin(ssid); err != nil {
+		if err := wifiJoinCore(ssid, 1); err != nil {
 			log.Printf("wi-fi recover: %v", err)
 			continue
 		}

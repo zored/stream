@@ -14,7 +14,6 @@ import (
 
 const (
 	wifiPickFor     = 5 * time.Second
-	wifiJoinAfter   = time.Second
 	wifiJoinFor     = 15 * time.Second
 	vpnAfter        = time.Second
 	vpnRereadEvery  = 30 * time.Second
@@ -37,17 +36,16 @@ type wifi struct {
 	tunnel   bool
 	vpnAt    time.Time
 	vpnName  string
-	waitJoin bool
 	phone    bool
 	joining  string
 	joinTill time.Time
 	on       bool
 	ssid     string
+	link     wifiAssociation
 	online   bool
 	pickTill time.Time
 	list     []string
 	pick     int
-	join     *time.Timer
 	errorTil time.Time
 
 	awake      func() bool
@@ -78,6 +76,8 @@ func (w *wifi) publishLocked() {
 	case !w.on:
 	case w.joining != "" && time.Now().Before(w.joinTill):
 		state, name, phone = "joining", w.joining, false
+	case w.ssid == "" && w.link != wifiLinkDisconnected:
+		state = "unknown"
 	case w.ssid == "":
 		state = "on"
 	case !w.online:
@@ -100,7 +100,7 @@ var wifiOnline = func() bool {
 
 func (w *wifi) recoverDueLocked() bool {
 	now := time.Now()
-	return w.on && w.ssid == "" && !w.online && !w.lostAt.IsZero() && now.Sub(w.lostAt) >= wifiLostFor && !w.recovering && !w.picking() &&
+	return w.on && w.link == wifiLinkDisconnected && !w.online && !w.lostAt.IsZero() && now.Sub(w.lostAt) >= wifiLostFor && !w.recovering && !w.picking() &&
 		!(w.joining != "" && now.Before(w.joinTill)) && !now.Before(w.recoverAt) &&
 		len(recoverTargets(w.last, w.fallback, w.ssid)) > 0 && w.awake()
 }
@@ -115,7 +115,6 @@ func recoverTargets(last, fallback, ssid string) []string {
 	return targets
 }
 
-// recover runs with the keep-awake session on once Wi-Fi has had no network for wifiLostFor: the last network, then the fallback hotspot.
 func (w *wifi) power() error {
 	w.mu.Lock()
 	on := !w.on
@@ -144,7 +143,7 @@ func (w *wifi) touch() error {
 	if w.ssid != "" && !slices.Contains(w.list, w.ssid) {
 		w.list = append([]string{w.ssid}, w.list...)
 	}
-	w.pick, w.waitJoin = slices.Index(w.list, w.ssid), false
+	w.pick = slices.Index(w.list, w.ssid)
 	w.pickTill = time.Now().Add(wifiPickFor)
 	w.loading = true
 	w.showLocked()
@@ -164,10 +163,6 @@ func (w *wifi) cycleLocked() {
 	}
 	w.pick = slices.Index(w.list, next)
 	w.pickTill = time.Now().Add(wifiPickFor)
-	if w.join != nil {
-		w.join.Stop()
-	}
-	w.join = time.AfterFunc(wifiJoinAfter, w.joinPick)
 	w.showLocked()
 }
 
@@ -197,10 +192,6 @@ func (w *wifi) setList(list []string) {
 	w.list, w.pick = list, keepPick(w.list, w.pick, list)
 	w.loading = false
 	w.showLocked()
-	if w.waitJoin {
-		w.waitJoin = false
-		w.join = time.AfterFunc(wifiJoinAfter, w.joinPick)
-	}
 }
 
 func (w *wifi) picking() bool {
@@ -223,10 +214,6 @@ func (w *wifi) turn(direction int) bool {
 		w.pick = (max(w.pick, 0) + direction + len(w.list)) % len(w.list)
 	}
 	w.pickTill = time.Now().Add(wifiPickFor)
-	if w.join != nil {
-		w.join.Stop()
-	}
-	w.join = time.AfterFunc(wifiJoinAfter, w.joinPick)
 	w.showLocked()
 	return true
 }
@@ -235,6 +222,8 @@ func (w *wifi) showLocked() {
 	name := wifiOffline
 	if w.pick >= 0 {
 		name = w.list[w.pick]
+	} else if w.link != wifiLinkDisconnected && w.ssid == "" {
+		name = "unknown"
 	}
 	color := "#fff"
 	if w.loading {
@@ -243,32 +232,34 @@ func (w *wifi) showLocked() {
 	w.strip(stripNote{text: wifiLabel(name), color: color}, time.Until(w.pickTill))
 }
 
-func (w *wifi) joinPick() {
+func (w *wifi) confirmPick() bool {
 	w.mu.Lock()
-	w.join = nil
-	if w.loading {
-		w.waitJoin = true
+	if !w.picking() {
 		w.mu.Unlock()
-		return
+		return false
 	}
-	if w.pick < 0 || w.list[w.pick] == w.ssid {
+	if w.recovering || w.joining != "" && time.Now().Before(w.joinTill) || w.pick < 0 || w.list[w.pick] == w.ssid {
 		w.mu.Unlock()
-		return
+		return true
 	}
 	ssid := w.list[w.pick]
+	w.closePick()
 	w.joining, w.joinTill, w.online = ssid, time.Now().Add(wifiJoinFor), false
 	w.publishLocked()
 	w.mu.Unlock()
-	time.AfterFunc(wifiJoinFor, w.publish)
-	if err := w.switchNetwork(ssid); err != nil {
-		log.Print(err)
-		w.mu.Lock()
-		w.joining = ""
-		w.mu.Unlock()
-		w.fail()
-		return
-	}
-	w.poll()
+	go func() {
+		time.AfterFunc(wifiJoinFor, w.publish)
+		if err := w.switchNetwork(ssid); err != nil {
+			log.Print(err)
+			w.mu.Lock()
+			w.joining = ""
+			w.mu.Unlock()
+			w.fail()
+			return
+		}
+		w.poll()
+	}()
+	return true
 }
 
 func (w *wifi) close() {
@@ -278,14 +269,11 @@ func (w *wifi) close() {
 }
 
 func (w *wifi) closePick() {
-	if w.join != nil {
-		w.join.Stop()
-		w.join = nil
+	if !w.picking() {
+		return
 	}
-	if w.picking() {
-		w.pickTill = time.Time{}
-		w.strip(stripNote{}, 0)
-	}
+	w.pickTill = time.Time{}
+	w.strip(stripNote{}, 0)
 }
 
 func (w *wifi) fail() {
@@ -296,9 +284,19 @@ func (w *wifi) fail() {
 	time.AfterFunc(3*time.Second, w.publish)
 }
 
+type wifiAssociation uint8
+
+const (
+	wifiLinkUnknown wifiAssociation = iota
+	wifiLinkDisconnected
+	wifiLinkAssociated
+)
+
 type wifiLink struct {
-	ssid   string
-	router netip.Addr
+	ssid        string
+	router      netip.Addr
+	association wifiAssociation
+	hasIP       bool
 }
 
 var iphoneHotspot = netip.MustParsePrefix("172.20.10.0/28")
@@ -309,10 +307,25 @@ func (l wifiLink) phone() bool {
 
 func ipconfigLink(summary string) wifiLink {
 	var l wifiLink
+	addresses := false
 	for line := range strings.Lines(summary) {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), " : ")
+		line = strings.TrimSpace(line)
+		if line == "}" {
+			addresses = false
+		}
+		k, v, ok := strings.Cut(line, " : ")
 		switch {
 		case !ok:
+		case k == "LinkStatusActive" && v == "TRUE":
+			l.association = wifiLinkAssociated
+		case k == "LinkStatusActive" && v == "FALSE":
+			l.association = wifiLinkDisconnected
+		case k == "Addresses" && v == "<array> {":
+			addresses = true
+		case addresses:
+			if a, err := netip.ParseAddr(v); err == nil && a.IsGlobalUnicast() {
+				l.hasIP = true
+			}
 		case k == "Router" && !l.router.IsValid():
 			if a, err := netip.ParseAddr(v); err == nil {
 				l.router = a
@@ -320,6 +333,14 @@ func ipconfigLink(summary string) wifiLink {
 		}
 	}
 	return l
+}
+
+func wifiRecoveryAllowed(current func() (wifiLink, error), online func() bool) bool {
+	disconnected := func() bool {
+		l, err := current()
+		return err == nil && l.association == wifiLinkDisconnected && !l.hasIP
+	}
+	return disconnected() && !online() && disconnected()
 }
 
 // vpnTunnel is a fork-free hint: a Viscosity (OpenVPN) link is a utun with IPv4, system utuns carry only IPv6.
@@ -436,7 +457,7 @@ func wifiSVG(state, ssid string, phone bool, vpn string) string {
 		name = "wifi"
 	}
 	b.WriteString(iconAt(name, color, 50, cy, iconSize))
-	if state == "nonet" {
+	if state == "nonet" || state == "unknown" {
 		fmt.Fprintf(&b, `<circle cx="78" cy="%g" r="5" fill="%s"/>`, cy+22, amber)
 	}
 	if c, ok := map[string]string{"up": "#fff", "busy": amber, "down": red}[vpn]; ok {

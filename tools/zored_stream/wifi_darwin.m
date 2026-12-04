@@ -21,13 +21,6 @@ int wifi_set_power(int on) {
     }
 }
 
-
-void wifi_disassociate(void) {
-    @autoreleasepool {
-        [wifi_iface() disassociate];
-    }
-}
-
 // Private CoreWiFi: names are not redacted without Location, airportd supplies the saved password.
 static const NSTimeInterval wifi_hotspot_recent = 30 * 24 * 3600;
 
@@ -110,7 +103,7 @@ char *wifi_list(int fresh, char **err) {
     }
 }
 
-char *wifi_join(const char *ssid) {
+char *wifi_join(const char *ssid, int recovery) {
     @autoreleasepool {
         NSString *name = @(ssid);
         id i = cwf_open();
@@ -139,6 +132,10 @@ char *wifi_join(const char *ssid) {
             id p = [[NSClassFromString(@"CWFAssocParameters") alloc] init];
             ((void (*)(id, SEL, id))objc_msgSend)(p, sel_registerName("setScanResult:"), best);
             ((void (*)(id, SEL, id))objc_msgSend)(p, sel_registerName("setKnownNetworkProfile:"), profile);
+            if (recovery && !wifi_may_recover()) {
+                cwf_close(i);
+                return strdup("Wi-Fi changed during recovery");
+            }
             e = nil;
             if (((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(i, sel_registerName("associateWithParameters:error:"), p, &e)) {
                 cwf_close(i);
