@@ -113,23 +113,26 @@ func TestWifiRecoveryAllowed(t *testing.T) {
 	}
 }
 
-func TestKeepPick(t *testing.T) {
-	list := []string{"a", "b", "c"}
-	for _, c := range []struct {
-		old  []string
-		pick int
-		want int
-	}{
-		{[]string{"x", "c"}, 1, 2},
-		{[]string{"x", "gone"}, 1, 0},
-		{nil, -1, 0},
-	} {
-		if got := keepPick(c.old, c.pick, list); got != c.want {
-			t.Errorf("keepPick(%v, %d) = %d, want %d", c.old, c.pick, got, c.want)
-		}
+func TestWifiScansPreserveSelection(t *testing.T) {
+	w := &wifi{list: []string{"bo phone"}, pick: 0, pickTill: time.Now().Add(wifiPickFor), strip: func(stripNote, time.Duration) {}}
+	w.setList([]string{"VK_Team"})
+	if got := w.list[w.pick]; got != "bo phone" {
+		t.Fatalf("cached scan selected %q", got)
 	}
-	if got := keepPick([]string{"a"}, 0, nil); got != -1 {
-		t.Errorf("empty list: %d", got)
+	w.refreshList([]string{"zored_smart", "bo phone", "VK_Team"})
+	if got := w.list[w.pick]; got != "bo phone" {
+		t.Fatalf("fresh scan selected %q", got)
+	}
+}
+
+func TestWifiScanWaitsForSelection(t *testing.T) {
+	w := &wifi{pick: -1, pickTill: time.Now().Add(wifiPickFor), strip: func(stripNote, time.Duration) {}}
+	w.setList([]string{"bo phone", "VK_Team"})
+	if w.pick != -1 || !w.confirmPick() || w.joining != "" {
+		t.Fatal("scan selected a network without user input")
+	}
+	if !w.turn(1) || w.list[w.pick] != "bo phone" {
+		t.Fatal("first turn did not select the first network")
 	}
 }
 

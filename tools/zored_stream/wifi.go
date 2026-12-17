@@ -27,26 +27,27 @@ const (
 )
 
 type wifi struct {
-	mu       sync.Mutex
-	vars     *vars
-	strip    func(note stripNote, d time.Duration)
-	loading  bool
-	cache    []string
-	vpn      string
-	tunnel   bool
-	vpnAt    time.Time
-	vpnName  string
-	phone    bool
-	joining  string
-	joinTill time.Time
-	on       bool
-	ssid     string
-	link     wifiAssociation
-	online   bool
-	pickTill time.Time
-	list     []string
-	pick     int
-	errorTil time.Time
+	mu        sync.Mutex
+	vars      *vars
+	strip     func(note stripNote, d time.Duration)
+	loading   bool
+	cache     []string
+	vpn       string
+	tunnel    bool
+	vpnAt     time.Time
+	vpnName   string
+	phone     bool
+	joining   string
+	switching bool
+	joinTill  time.Time
+	on        bool
+	ssid      string
+	link      wifiAssociation
+	online    bool
+	pickTill  time.Time
+	list      []string
+	pick      int
+	errorTil  time.Time
 
 	awake      func() bool
 	fallback   string
@@ -74,7 +75,7 @@ func (w *wifi) publishLocked() {
 	case time.Now().Before(w.errorTil):
 		state = "error"
 	case !w.on:
-	case w.joining != "" && time.Now().Before(w.joinTill):
+	case w.joining != "" && (w.switching || time.Now().Before(w.joinTill)):
 		state, name, phone = "joining", w.joining, false
 	case w.ssid == "" && w.link != wifiLinkDisconnected:
 		state = "unknown"
@@ -101,7 +102,7 @@ var wifiOnline = func() bool {
 func (w *wifi) recoverDueLocked() bool {
 	now := time.Now()
 	return w.on && w.link == wifiLinkDisconnected && !w.online && !w.lostAt.IsZero() && now.Sub(w.lostAt) >= wifiLostFor && !w.recovering && !w.picking() &&
-		!(w.joining != "" && now.Before(w.joinTill)) && !now.Before(w.recoverAt) &&
+		!w.switching && !(w.joining != "" && now.Before(w.joinTill)) && !now.Before(w.recoverAt) &&
 		len(recoverTargets(w.last, w.fallback, w.ssid)) > 0 && w.awake()
 }
 
@@ -162,6 +163,7 @@ func (w *wifi) cycleLocked() {
 		w.list = append(slices.Clone(w.list), next)
 	}
 	w.pick = slices.Index(w.list, next)
+	log.Printf("wi-fi picker: selected %q", next)
 	w.pickTill = time.Now().Add(wifiPickFor)
 	w.showLocked()
 }
@@ -175,10 +177,10 @@ func (w *wifi) refreshList(list []string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.cache = list
-	if !w.picking() || w.pick >= 0 && !slices.Contains(list, w.list[w.pick]) {
+	if !w.picking() {
 		return
 	}
-	w.list, w.pick = list, keepPick(w.list, w.pick, list)
+	w.updatePickLocked(list)
 	w.showLocked()
 }
 
@@ -189,9 +191,20 @@ func (w *wifi) setList(list []string) {
 	if !w.picking() {
 		return
 	}
-	w.list, w.pick = list, keepPick(w.list, w.pick, list)
+	w.updatePickLocked(list)
 	w.loading = false
 	w.showLocked()
+}
+
+func (w *wifi) updatePickLocked(list []string) {
+	if w.pick >= 0 {
+		selected := w.list[w.pick]
+		if !slices.Contains(list, selected) {
+			list = append(slices.Clone(list), selected)
+		}
+		w.pick = slices.Index(list, selected)
+	}
+	w.list = list
 }
 
 func (w *wifi) picking() bool {
@@ -211,7 +224,10 @@ func (w *wifi) turn(direction int) bool {
 		return false
 	}
 	if len(w.list) > 0 {
-		w.pick = (max(w.pick, 0) + direction + len(w.list)) % len(w.list)
+		if w.pick < 0 && direction < 0 {
+			w.pick = 0
+		}
+		w.pick = (w.pick + direction + len(w.list)) % len(w.list)
 	}
 	w.pickTill = time.Now().Add(wifiPickFor)
 	w.showLocked()
@@ -238,19 +254,32 @@ func (w *wifi) confirmPick() bool {
 		w.mu.Unlock()
 		return false
 	}
-	if w.recovering || w.joining != "" && time.Now().Before(w.joinTill) || w.pick < 0 || w.list[w.pick] == w.ssid {
+	if w.switching || w.recovering || w.joining != "" && time.Now().Before(w.joinTill) {
+		log.Print("wi-fi picker: knob confirmation ignored while switching")
+		w.mu.Unlock()
+		return true
+	}
+	if w.pick < 0 || w.list[w.pick] == w.ssid {
+		log.Print("wi-fi picker: knob confirmed without a different network selected")
 		w.mu.Unlock()
 		return true
 	}
 	ssid := w.list[w.pick]
+	log.Printf("wi-fi picker: knob confirmed %q", ssid)
 	w.closePick()
+	w.switching = true
 	w.joining, w.joinTill, w.online = ssid, time.Now().Add(wifiJoinFor), false
 	w.publishLocked()
 	w.mu.Unlock()
 	go func() {
+		defer func() {
+			w.mu.Lock()
+			w.switching = false
+			w.mu.Unlock()
+		}()
 		time.AfterFunc(wifiJoinFor, w.publish)
 		if err := w.switchNetwork(ssid); err != nil {
-			log.Print(err)
+			log.Printf("wi-fi switch to %q: %v", ssid, err)
 			w.mu.Lock()
 			w.joining = ""
 			w.mu.Unlock()
@@ -404,18 +433,6 @@ func parseVPN(out string) (map[string]string, error) {
 		vpns[name] = state
 	}
 	return vpns, nil
-}
-
-func keepPick(old []string, pick int, list []string) int {
-	if pick >= 0 {
-		if i := slices.Index(list, old[pick]); i >= 0 {
-			return i
-		}
-	}
-	if len(list) == 0 {
-		return -1
-	}
-	return 0
 }
 
 func wifiLabel(name string) string {

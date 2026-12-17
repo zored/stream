@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -97,18 +98,21 @@ const wifiMenu = `on run argv
 			end try
 			set found to {}
 			repeat with e in nodes
+				set id_ to ""
 				try
 					set id_ to value of attribute "AXIdentifier" of e
-					if id_ starts with "wifi-network-" then
+				end try
+				if id_ starts with "wifi-network-" then
+					considering case
 						if mode is "join" and id_ is "wifi-network-" & item 2 of argv then
 							click e
 							delay 0.3
 							key code 53
 							return "ok"
 						end if
-						set end of found to text 14 thru -1 of id_
-					end if
-				end try
+					end considering
+					set end of found to text 14 thru -1 of id_
+				end if
 			end repeat
 			if mode is "list" and found is not {} and found is previous then
 				key code 53
@@ -124,6 +128,26 @@ const wifiMenu = `on run argv
 end run`
 
 var wifiMenuMu sync.Mutex
+
+const wifiMenuJoinFor = 35 * time.Second
+
+func wifiNativeMenu(ssid string) (string, string, error) {
+	wifiMenuMu.Lock()
+	defer wifiMenuMu.Unlock()
+	var name, current, failure *C.char
+	if ssid != "" {
+		name = C.CString(ssid)
+		defer C.free(unsafe.Pointer(name))
+	}
+	out := C.wifi_menu(name, &current, &failure)
+	defer C.free(unsafe.Pointer(current))
+	if failure != nil {
+		defer C.free(unsafe.Pointer(failure))
+		return "", "", errors.New(C.GoString(failure))
+	}
+	defer C.free(unsafe.Pointer(out))
+	return C.GoString(out), C.GoString(current), nil
+}
 
 func wifiMenuRun(args ...string) (string, error) {
 	wifiMenuMu.Lock()
@@ -170,13 +194,40 @@ func wifiJoinCore(ssid string, recovery C.int) error {
 }
 
 func wifiJoin(ssid string) error {
+	if C.wifi_requires_menu() != 0 {
+		return wifiJoinMenu(ssid)
+	}
 	err := wifiJoinCore(ssid, 0)
 	if err == nil {
+		log.Printf("wi-fi join %q: CoreWiFi associated", ssid)
 		return nil
 	}
 	log.Printf("wi-fi join %q: %v, trying Control Center", ssid, err)
 	_, err = wifiMenuRun("join", ssid)
 	return err
+}
+
+func wifiJoinMenu(ssid string) error {
+	log.Printf("wi-fi join %q: requesting through Control Center", ssid)
+	if _, _, err := wifiNativeMenu(ssid); err != nil {
+		return err
+	}
+	var last error
+	deadline := time.Now().Add(wifiMenuJoinFor)
+	for time.Now().Before(deadline) {
+		time.Sleep(time.Second)
+		_, current, err := wifiNativeMenu("")
+		if err != nil {
+			last = err
+			continue
+		}
+		if current == ssid {
+			log.Printf("wi-fi join %q: Control Center confirmed association", ssid)
+			return nil
+		}
+		last = fmt.Errorf("Control Center reports current network %q", current)
+	}
+	return fmt.Errorf("Control Center did not confirm association: %w", last)
 }
 
 func wifiRecoveryReady() bool {
@@ -301,7 +352,7 @@ func (w *wifi) probe() bool {
 	w.publishLocked()
 	w.mu.Unlock()
 	if restore {
-		go w.restoreVPN(ssid)
+		go w.restoreVPN(ssid, false)
 	}
 	return online
 }
@@ -365,6 +416,23 @@ func (w *wifi) waitOnline(ssid string) bool {
 }
 
 func (w *wifi) scan() {
+	if C.wifi_requires_menu() != 0 {
+		out, current, err := wifiNativeMenu("")
+		if err == nil {
+			var list []string
+			if out != "" {
+				list = strings.Split(out, "\n")
+			}
+			log.Printf("wi-fi picker: Control Center returned %d networks, current=%q", len(list), current)
+			for _, ssid := range w.cycle {
+				log.Printf("wi-fi picker: %q visible=%t", ssid, slices.Contains(list, ssid))
+			}
+			w.setList(list)
+			return
+		}
+		w.scanFailed(err)
+		return
+	}
 	list, err := wifiList(false)
 	if err == nil {
 		w.setList(list)
@@ -375,7 +443,11 @@ func (w *wifi) scan() {
 		log.Print(err)
 		return
 	}
-	log.Print(err)
+	w.scanFailed(err)
+}
+
+func (w *wifi) scanFailed(err error) {
+	log.Printf("wi-fi picker: %v", err)
 	w.mu.Lock()
 	w.loading = false
 	if w.picking() {
@@ -385,7 +457,8 @@ func (w *wifi) scan() {
 	w.fail()
 }
 
-func (w *wifi) switchNetwork(ssid string) error {
+func (w *wifi) switchNetwork(ssid string) (err error) {
+	confirmed := false
 	if w.vpnName != "" {
 		if err := vpnDisconnectAll(); err != nil {
 			return err
@@ -393,16 +466,25 @@ func (w *wifi) switchNetwork(ssid string) error {
 		w.mu.Lock()
 		w.vpnOwed = false
 		w.mu.Unlock()
-		defer func() { go w.restoreVPN(ssid) }()
+		defer func() { go w.restoreVPN(ssid, confirmed) }()
 	}
-	return wifiJoin(ssid)
+	err = wifiJoin(ssid)
+	confirmed = err == nil && C.wifi_requires_menu() != 0
+	if confirmed {
+		w.mu.Lock()
+		if w.joining == ssid {
+			w.joining = ""
+		}
+		w.mu.Unlock()
+	}
+	return err
 }
 
-func (w *wifi) restoreVPN(ssid string) {
+func (w *wifi) restoreVPN(ssid string, confirmed bool) {
 	deadline := time.Now().Add(wifiJoinFor)
 	for {
 		l, err := wifiCurrent()
-		if err == nil && l.ssid == ssid && l.router.IsValid() {
+		if err == nil && (l.ssid == ssid || confirmed && l.ssid == "") && l.router.IsValid() {
 			break
 		}
 		if time.Now().After(deadline) {
